@@ -203,7 +203,10 @@ def test_terraform_state_for_this_project_means_terraform_takes_it_down(run, tmp
     )
     lines = calls.read_text().splitlines()
     assert _first(lines, "kubectl delete namespace gojira") < _first(lines, "terraform -chdir=")
-    assert "destroy -auto-approve" in lines[_first(lines, "terraform -chdir=")]
+    # init before destroy: the cached provider must be verified against the lock file on
+    # this machine first, or destroy refuses with "Required plugins are not installed"
+    assert "init -input=false" in lines[_first(lines, "terraform -chdir=")]
+    assert "destroy -auto-approve" in lines[_first(lines, "terraform -chdir=") + 1]
     assert not [c for c in lines if "service-accounts delete" in c]  # terraform's job
     # the fake cluster never disappears, and the sweep says so rather than lie
     assert done.returncode == 1 and "left  cluster" in done.stdout
