@@ -8,6 +8,13 @@ All notable changes to Gojira are documented here. The format loosely follows
 
 ### Fixed
 
+- **`make uninstall` initialises terraform before it destroys.** The destroy path
+  skipped `terraform init`; on a machine whose cached provider was not in the lock
+  file (a Mac, after the lock was reset to the committed one) it refused with
+  "Required plugins are not installed" and left the cluster standing after the
+  apps and namespace were already gone. Both paths run the same init now, and the
+  lock file carries checksums for linux_amd64, darwin_arm64 and darwin_amd64, so an
+  install from a Mac no longer rewrites it (and no longer marks the version dirty).
 - **A merge GitHub refuses waits for a person; a failed call fails the step**
   (#144). A branch ruleset that wants a review or a check answers the setup
   PR's merge with 405. `merge_setup_pr` used to fail on that, leaving the app
