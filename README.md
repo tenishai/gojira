@@ -91,7 +91,7 @@ Burstable QoS by default (requests < limits): Guaranteed QoS at low
 utilization wastes nodes. Ephemeral storage always explicit. Overrides live in
 `gojira.yaml` and **require a justification** — and once the rightsizing loop
 has measured your app, Gojira writes that justification for you. All opinions
-live in [`gojira/opinions/`](gojira/opinions/) — visible, documented,
+live in [`gojira/opinions/`](https://github.com/tenishai/gojira/tree/main/gojira/opinions/) — visible, documented,
 overridable. That's the point of the tool.
 
 By default an app serves HTTP on **8080** with `/health` and `/metrics`, so
@@ -99,6 +99,16 @@ probes and scrape configs need zero per-app configuration. An app that
 listens elsewhere or answers `/alive` says so in `gojira.yaml` (`port:`,
 `health:`), and adopt mode reads both from the deployment it already runs:
 nothing about an app's SDK or runtime decides whether Gojira can host it.
+
+## Install
+
+Gojira is on PyPI as `tenish-gojira` (Python 3.11 or newer):
+
+```bash
+pip install tenish-gojira
+```
+
+The quickstart below works from a clone, which also holds the `deploy/` manifests, scripts and Terraform the package doesn't ship.
 
 ## Quickstart
 
@@ -142,7 +152,7 @@ applies changes.
 
 The full walkthrough — GitHub App setup, connecting a demo app, exercising
 drift capture — is in
-[docs/install.md](docs/install.md). `make uninstall` removes it again, apps
+[docs/install.md](https://github.com/tenishai/gojira/blob/main/docs/install.md). `make uninstall` removes it again, apps
 first and cluster last, and fails if anything of Gojira's is still in the
 project. Rebuilding from nothing is the same command; the platform's state
 that matters lives in your repos, and survives.
@@ -150,7 +160,7 @@ that matters lives in your repos, and survives.
 ### Existing cluster (brownfield)
 
 Already have a cluster? Leave `GOJIRA_TERRAFORM` empty and let
-[scripts/prepare-project.sh](scripts/prepare-project.sh) run instead — it grants the
+[scripts/prepare-project.sh](https://github.com/tenishai/gojira/blob/main/scripts/prepare-project.sh) run instead — it grants the
 same platform identity (APIs, GSA, roles, AR, Workload Identity) into your
 existing project, then `bootstrap.sh` proceeds unchanged with `CLUSTER`
 pointed at your cluster:
@@ -174,7 +184,7 @@ curl -X POST http://<gojira>/api/v1/usage \
   -d @usage_profile.json
 ```
 
-See [`tests/fixtures/usage_profile.json`](tests/fixtures/usage_profile.json)
+See [`tests/fixtures/usage_profile.json`](https://github.com/tenishai/gojira/blob/main/tests/fixtures/usage_profile.json)
 for the exact contract. Anything that can compute a p95 can feed the loop.
 Our own producer, gojira-sizing-agent, is a separate repo that isn't
 published yet; Gojira deploys it from the Clusters page ("Deploy agent":
@@ -212,10 +222,10 @@ in-cluster) · a test suite with golden-file snapshots for everything generated.
 
 ## Docs
 
-[Design](docs/design.md) · [Install walkthrough](docs/install.md) ·
-[GitHub App setup](docs/github-app-setup.md) ·
-[Environments](docs/environments.md) ·
-[Sizing loop design](docs/sizing-feedback-design.md)
+[Design](https://github.com/tenishai/gojira/blob/main/docs/design.md) · [Install walkthrough](https://github.com/tenishai/gojira/blob/main/docs/install.md) ·
+[GitHub App setup](https://github.com/tenishai/gojira/blob/main/docs/github-app-setup.md) ·
+[Environments](https://github.com/tenishai/gojira/blob/main/docs/environments.md) ·
+[Sizing loop design](https://github.com/tenishai/gojira/blob/main/docs/sizing-feedback-design.md)
 
 ## How this was built
 
@@ -232,13 +242,13 @@ with. Its commits name the Claude model in the trailer, not Ember.
 
 ## Community
 
-[CONTRIBUTING.md](CONTRIBUTING.md) for how to work on Gojira, [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)
-for how we treat each other, [SUPPORT.md](SUPPORT.md) for where questions go,
-[SECURITY.md](SECURITY.md) for reporting a vulnerability, [RELEASING.md](RELEASING.md)
-for how a version ships, and [CHANGELOG.md](CHANGELOG.md) for what changed.
+[CONTRIBUTING.md](https://github.com/tenishai/gojira/blob/main/CONTRIBUTING.md) for how to work on Gojira, [CODE_OF_CONDUCT.md](https://github.com/tenishai/gojira/blob/main/CODE_OF_CONDUCT.md)
+for how we treat each other, [SUPPORT.md](https://github.com/tenishai/gojira/blob/main/SUPPORT.md) for where questions go,
+[SECURITY.md](https://github.com/tenishai/gojira/blob/main/SECURITY.md) for reporting a vulnerability, [RELEASING.md](https://github.com/tenishai/gojira/blob/main/RELEASING.md)
+for how a version ships, and [CHANGELOG.md](https://github.com/tenishai/gojira/blob/main/CHANGELOG.md) for what changed.
 
 ## License
 
-[MIT](LICENSE)
+[MIT](https://github.com/tenishai/gojira/blob/main/LICENSE)
 
 Copyright (C) 2026 tenish and the gojira contributors
