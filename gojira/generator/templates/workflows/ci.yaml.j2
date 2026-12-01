@@ -38,7 +38,7 @@ jobs:
 
 {{ d.require_vars(env, (env.platform_variables(spec.run_gsa(env)) | list) + spec.build_arg_refs()) }}
 
-{{ d.contract_check() }}
+{{ d.contract_check(pyyaml) }}
 
       - id: auth
         uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed  # v2.1.13
@@ -46,7 +46,7 @@ jobs:
           workload_identity_provider: {{ d.v(env, 'WIF_PROVIDER') }}
           service_account: {{ d.v(env, 'DEPLOY_SA') }}
 
-      - uses: google-github-actions/setup-gcloud@e427ad8a34f8676edf47cf7d7925499adf3eb74f  # v2.2.1
+{{ d.setup_gcloud() }}
 
 {{ d.runner_tools(kustomize) }}
 
