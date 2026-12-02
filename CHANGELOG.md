@@ -6,6 +6,17 @@ All notable changes to Gojira are documented here. The format loosely follows
 
 ## [Unreleased]
 
+### Changed
+
+- **A `gateway` app's health probes wait 3 seconds for an answer.** The template
+  set no `timeoutSeconds`, so every probe ran on Kubernetes' default of 1 second.
+  A gateway is one pod with no second replica: a single-process app that was
+  busy for a few seconds missed three liveness probes and was restarted in the
+  middle of its work, an outage for everyone using it. A class can now set
+  `timeout_seconds` on a probe in `sizing.yaml`, and `gateway` sets 3 on both.
+  Other classes render as before. An existing gateway app picks it up at its
+  next render; drift detection does not compare this field.
+
 ### Fixed
 
 - **`make uninstall` initialises terraform before it destroys.** The destroy path

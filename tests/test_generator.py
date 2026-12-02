@@ -314,6 +314,15 @@ def test_agent_class_renders_service():
     assert "/healthz" in files["k8s/base/deployment.yaml"]
 
 
+def test_gateway_class_gives_its_probes_three_seconds():
+    """A gateway is one pod: a liveness restart is an outage, so its probes
+    wait 3 seconds. Other classes keep Kubernetes' default and render no
+    timeout at all."""
+    gateway = render(make_spec(workload_class="gateway"))["k8s/base/deployment.yaml"]
+    assert gateway.count("timeoutSeconds: 3") == 2
+    assert "timeoutSeconds" not in render(make_spec())["k8s/base/deployment.yaml"]
+
+
 # --- finding #20: CI refuses a contract/manifest mismatch -------------------
 
 def test_fingerprint_ignores_formatting_but_not_meaning():
