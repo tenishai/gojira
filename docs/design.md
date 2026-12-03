@@ -130,6 +130,7 @@ namespace: clips
 environments: [dev, qa, prod]
 port: 9000                       # optional; the class default is 8080
 health: /alive                   # optional; the class's http probe path otherwise
+health_timeout_seconds: 3        # optional; seconds a probe waits (1-60); the class's deadline otherwise
 overrides:                       # optional; justification required
   requests: { cpu: "1", memory: "1Gi" }
   hpa: { min: 30, max: 500, cpu: 60, memory: 70 }   # any subset; classes with an HPA only
