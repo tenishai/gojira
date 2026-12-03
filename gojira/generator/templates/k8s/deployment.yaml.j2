@@ -129,6 +129,9 @@ spec:
 {% endif %}
             initialDelaySeconds: 5
             periodSeconds: 10
+{% if probes["readiness"].timeout_seconds %}
+            timeoutSeconds: {{ probes["readiness"].timeout_seconds }}
+{% endif %}
 {% endif %}
 {% if "liveness" in probes %}
           livenessProbe:
@@ -142,6 +145,9 @@ spec:
 {% endif %}
             initialDelaySeconds: 15
             periodSeconds: 20
+{% if probes["liveness"].timeout_seconds %}
+            timeoutSeconds: {{ probes["liveness"].timeout_seconds }}
+{% endif %}
 {% endif %}
 {% if spec.data_mount or spec.config_mounts or spec.secret_mounts or spec.bundle_image %}
       volumes:

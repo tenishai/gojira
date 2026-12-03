@@ -30,6 +30,10 @@ class HPA(BaseModel):
 class Probe(BaseModel):
     type: str  # http | tcp | exec
     path: str | None = None
+    # Seconds the kubelet waits for an answer; None = Kubernetes' default of 1.
+    # One second is short for a single process that also does work: a busy
+    # moment reads as a dead one, and three in a row restart the pod.
+    timeout_seconds: int | None = None
 
 
 class WorkloadClass(BaseModel):

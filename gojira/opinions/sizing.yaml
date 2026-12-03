@@ -42,9 +42,12 @@ classes:
     limits: { cpu: 500m, memory: 512Mi }
     hpa: null
     strategy: Recreate
+    # A 3-second probe deadline. The class is one pod with no second replica,
+    # so a liveness restart is an outage, and Kubernetes' default of 1 second
+    # restarts a pod that is only busy.
     probes:
-      readiness: { type: http, path: /healthz }
-      liveness: { type: http, path: /healthz }
+      readiness: { type: http, path: /healthz, timeout_seconds: 3 }
+      liveness: { type: http, path: /healthz, timeout_seconds: 3 }
 
   # Slack-resident agents: single Socket Mode consumer per token, so
   # Recreate (no surge double-consumer) and never HPA. Sized like a small
