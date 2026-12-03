@@ -280,7 +280,7 @@ Principles:
 │               kustomize)                                               │
 │                   │                                                    │
 │                   ▼                                                    │
-│             SQLAlchemy ── SQLite (default) / Postgres (DATABASE_URL)   │
+│             SQLAlchemy ── SQLite (default) / Postgres (database.url)    │
 └────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -384,7 +384,7 @@ default implementation. Phase 4 works as a per-service thermostat without it.
 - CI on the repo itself: pytest + ruff + a golden-file test suite for the
   generator (template output is the product — snapshot-test it).
 - `Makefile` with `build` / `run` / `test` targets; Dockerfile. Postgres is a
-  `DATABASE_URL` away (`pip install -e ".[postgres]"`); no compose file.
+  `database.url` away (`pip install -e ".[postgres]"`); no compose file.
 
 ## Out of scope (explicitly)
 

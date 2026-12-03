@@ -66,6 +66,12 @@ spec:
             - name: GOJIRA_API_TOKEN
               valueFrom:
                 secretKeyRef: { name: gojira-github-app, key: api_token }
+            # No such Secret (the default): the SQLite file on /data. With it,
+            # that database. A database URL carries a password, so it is a
+            # Secret of its own and never a line in gojira.env.
+            - name: GOJIRA_DATABASE_URL
+              valueFrom:
+                secretKeyRef: { name: gojira-database, key: url, optional: true }
           resources:
             requests: { cpu: 250m, memory: 512Mi, ephemeral-storage: 1Gi }
             limits: { cpu: "1", memory: 1Gi, ephemeral-storage: 2Gi }

@@ -377,6 +377,72 @@ regenerated.
 
 ---
 
+## Running on Postgres
+
+Gojira keeps its state in a SQLite file on the `/data` volume, and that is
+enough for one install. Use Postgres when you would sooner have that state in a
+database you already back up, or when the volume is the only thing tying the
+pod to one node. The image carries both drivers, so this is a setting and never
+a rebuild. Any current Postgres works; the suite and the copy below were run
+against Postgres 17.
+
+Make a database and a user that owns it, then tell Gojira where it is. The
+address carries a password, so it is a Secret of its own and never a line in
+`gojira.env`:
+
+```sh
+kubectl -n gojira create secret generic gojira-database \
+  --from-literal=url='postgresql://gojira:<password>@<host>:5432/gojira'
+```
+
+Gojira pins its sessions to UTC with a startup option, so connect straight to
+the database or through a pooler that keeps a session; a pooler in transaction
+mode drops that option.
+
+**A new install** needs nothing else: create the Secret before `make install`
+and Gojira makes its tables at first boot.
+
+**An install that already has data** moves in four steps. Upgrade to this
+version first and let it start once, so the file has every column the copy
+expects.
+
+```sh
+# 1. What would Postgres refuse that SQLite never did? Reads the file only.
+kubectl -n gojira exec deploy/gojira -- \
+  env GOJIRA_COPY_FROM=sqlite:////data/gojira.db python -m gojira.copy_db --check
+
+# 2. Stop Gojira: the volume attaches to one pod at a time, and nothing may
+#    write while the copy runs. Connected apps keep running; only connects,
+#    drift scans and the UI wait.
+kubectl -n gojira scale deploy/gojira --replicas=0
+
+# 3. Copy, on the image the Deployment runs.
+IMAGE=$(kubectl -n gojira get deploy gojira \
+  -o jsonpath='{.spec.template.spec.containers[0].image}')
+sed "s|image: gojira |image: $IMAGE |" deploy/move-to-postgres/job.yaml | kubectl apply -f -
+kubectl -n gojira wait --for=condition=complete job/gojira-move-to-postgres --timeout=10m
+kubectl -n gojira logs job/gojira-move-to-postgres   # ends: verified 10 tables row for row
+
+# 4. Start Gojira. It reads the Secret and comes up on Postgres.
+kubectl -n gojira scale deploy/gojira --replicas=1
+```
+
+The copy writes the target in one transaction and reads it back before it
+commits: if the two sides differ, nothing is kept and the Job fails. It never
+changes the file. If `--check` names orphans (rows pointing at an app or
+profile that is gone, which SQLite allowed), read what it counted and either
+fix them or add `--drop-orphans` to the Job's `args`. A NUL byte or a value
+longer than its column has to be fixed in the file first; the copy refuses to
+start until it is.
+
+If your namespace restricts outbound traffic, the Job's pod needs the same way
+out to the database that Gojira's pod has (its label is
+`app.kubernetes.io/name: gojira-move-to-postgres`).
+
+**To go back**, delete the Secret and restart: the file on `/data` is as the
+copy found it. Anything Gojira recorded after the move is in Postgres only, so
+go back soon or not at all. Leave the volume in place until you are sure.
+
 ## Removing it
 
 ```bash

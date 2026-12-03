@@ -80,6 +80,15 @@ def _pod_env_names() -> set[str]:
     return {e["name"] for e in container.get("env", [])}
 
 
+def _optional_secret_env_names() -> set[str]:
+    (dep,) = [d for d in _manifest_docs(DEPLOYMENT) if d["kind"] == "Deployment"]
+    (container,) = dep["spec"]["template"]["spec"]["containers"]
+    return {
+        e["name"] for e in container.get("env", [])
+        if e.get("valueFrom", {}).get("secretKeyRef", {}).get("optional")
+    }
+
+
 def _install_configmap_keys() -> set[str]:
     lines = BOOTSTRAP.splitlines()
     (start,) = [i for i, line in enumerate(lines) if "create configmap gojira-install " in line]
@@ -93,13 +102,18 @@ def _install_configmap_keys() -> set[str]:
 def test_configmap_env_refs_are_all_provided():
     """A ${VAR} without a default must be in the pod's env: (fail-closed
     knobs). A ${VAR:-default} must be a key bootstrap puts in the
-    gojira-install ConfigMap, or nothing in gojira.env can ever reach it."""
+    gojira-install ConfigMap, or nothing in gojira.env can ever reach it; the
+    one exception is a value that is a secret (the database URL), which comes
+    from an optional Secret on the pod instead."""
     config_yaml = yaml.safe_load(CONFIGMAP.read_text())["data"]["config.yaml"]
     refs = [(m.group(1), m.group(2)) for m in ENV_REF.finditer(config_yaml)]
     required = {var for var, default in refs if default is None and var.startswith("GOJIRA_")}
     optional = {var for var, default in refs if default is not None}
     assert required <= _pod_env_names(), required - _pod_env_names()
-    assert optional == _install_configmap_keys(), optional ^ _install_configmap_keys()
+    from_secret = _optional_secret_env_names()
+    assert from_secret == {"GOJIRA_DATABASE_URL"}
+    provided = _install_configmap_keys() | from_secret
+    assert optional == provided, optional ^ provided
 
 
 def test_example_values_cover_every_install_knob():
@@ -115,7 +129,7 @@ def test_committed_configmap_loads_like_the_pod(monkeypatch, tmp_path):
 
     for var in ("GOJIRA_API_TOKEN", "GOJIRA_GITHUB_APP_ID", "GOJIRA_WEBHOOK_SECRET"):
         monkeypatch.setenv(var, "x")
-    for var in _install_configmap_keys():
+    for var in _install_configmap_keys() | _optional_secret_env_names():
         monkeypatch.delenv(var, raising=False)
     path = tmp_path / "config.yaml"
     path.write_text(yaml.safe_load(CONFIGMAP.read_text())["data"]["config.yaml"])
@@ -123,6 +137,7 @@ def test_committed_configmap_loads_like_the_pod(monkeypatch, tmp_path):
     assert cfg.auth.enabled is False and cfg.defaults.namespace_labels == {}
     assert cfg.sizing.agent_image == "" and cfg.drift.enabled is True
     assert cfg.observe.job_image == "" and cfg.observe.clusters == {}  # born-observed off
+    assert cfg.database.url == "sqlite:////data/gojira.db"  # no gojira-database Secret
 
     monkeypatch.setenv("GOJIRA_AUTH_ENABLED", "true")
     monkeypatch.setenv("GOJIRA_ALLOWED_DOMAIN", "example.com")
@@ -130,7 +145,9 @@ def test_committed_configmap_loads_like_the_pod(monkeypatch, tmp_path):
     monkeypatch.setenv("GOJIRA_SIZING_AGENT_IMAGE", "img:dev")
     monkeypatch.setenv("GOJIRA_OBSERVE_JOB_IMAGE", "noto@sha256:" + "a" * 64)
     monkeypatch.setenv("GOJIRA_OBSERVE_CLUSTERS", "dev=argus/argus-observe,qa")
+    monkeypatch.setenv("GOJIRA_DATABASE_URL", "postgresql://gojira@db.example.com/gojira")
     cfg = load_config(path)
+    assert cfg.database.url == "postgresql://gojira@db.example.com/gojira"
     assert cfg.auth.enabled is True and cfg.auth.allowed_domain == "example.com"
     assert cfg.defaults.namespace_labels == {"example.com/team": "sre"}
     assert cfg.sizing.agent_image == "img:dev"

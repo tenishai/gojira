@@ -591,8 +591,10 @@ def delete_app(
     session.execute(delete(ProvisionStep).where(ProvisionStep.app_id == app_id))
     session.execute(delete(Event).where(Event.app_id == app_id))
     session.execute(delete(DriftFinding).where(DriftFinding.app_id == app_id))
-    session.execute(delete(UsageProfileRow).where(UsageProfileRow.app_id == app_id))
+    # Recommendations before the profiles they point at: Postgres enforces the
+    # reference, and refuses a profile that a recommendation still names.
     session.execute(delete(SizingRecommendation).where(SizingRecommendation.app_id == app_id))
+    session.execute(delete(UsageProfileRow).where(UsageProfileRow.app_id == app_id))
     session.delete(app)  # environments cascade via App.environments delete-orphan
     session.commit()
     log.info(
