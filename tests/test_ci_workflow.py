@@ -1,9 +1,13 @@
 """The repo's own CI: GitHub-hosted runners only, and one `ci` summary job that
 is green only when every other job is (agora discussion 71, rule 4)."""
 
+import os
 import re
+import shutil
+import subprocess
 from pathlib import Path
 
+import pytest
 import yaml
 
 WORKFLOW = Path(__file__).parent.parent / ".github" / "workflows" / "ci.yaml"
@@ -41,3 +45,95 @@ def test_every_action_is_pinned_to_a_commit_sha():
         if "uses" in step and not step["uses"].startswith("./") and not pinned.match(step["uses"])
     ]
     assert not unpinned, f"pin these to a full commit SHA with a `# vX.Y.Z` comment: {unpinned}"
+
+
+PYPI = WORKFLOW.parent / "pypi.yml"
+
+
+def test_pypi_publishes_only_a_tag_by_trusted_publishing():
+    """Each guard pypi.yml's header promises, pinned so deleting it fails here."""
+    doc = yaml.safe_load(PYPI.read_text())
+    default = doc.get("permissions")
+    assert default == {"contents": "read"}, "the workflow default mints no OIDC token"
+    jobs = doc["jobs"]
+    oidc = [name for name, job in jobs.items() if job.get("permissions", {}).get("id-token")]
+    assert oidc == ["pypi"], f"only the pypi job may mint an OIDC token, not {oidc}"
+    build, pypi = jobs["build"], jobs["pypi"]
+    assert build["permissions"] == {"contents": "read"}, "the build runs unpinned code: no token"
+    assert pypi["needs"] == ["build"]
+    assert pypi["permissions"] == {"id-token": "write"}, "the token, and nothing beside it"
+    assert pypi.get("if") == "github.ref_type == 'tag'", "a dry run never asks for the token"
+    # The publishing job runs no script of its own, so no build dependency runs where the
+    # OIDC token can be minted (pypa/gh-action-pypi-publish's README).
+    assert [s for s in pypi["steps"] if "run" in s] == []
+    assert pypi["environment"]["name"] == "pypi", "the trusted publisher names this environment"
+    action = "pypa/gh-action-pypi-publish@"
+    publish = [s for s in pypi["steps"] if s.get("uses", "").startswith(action)]
+    assert len(publish) == 1
+    step = publish[0]
+    assert step.get("if") == "github.ref_type == 'tag'", "a dry run never uploads"
+    assert re.fullmatch(r"pypa/gh-action-pypi-publish@[0-9a-f]{40}", step["uses"]), "pinned by sha"
+    assert not {"password", "user"} & set(step.get("with", {})), "Trusted Publishing takes no token"
+    names = [s.get("name", s.get("uses", "")) for s in pypi["steps"]]
+    assert names.index(step["name"]) == len(names) - 1, "publishing is the last step"
+
+
+def _pypi_version_step() -> str:
+    return _pypi_build_step("The tag names the version")
+
+
+def _pypi_build_step(prefix: str) -> str:
+    [step] = [s for s in yaml.safe_load(PYPI.read_text())["jobs"]["build"]["steps"]
+              if s.get("name", "").startswith(prefix)]
+    return step["run"]
+
+
+@pytest.mark.parametrize(
+    ("ref_type", "ref_name", "ok"),
+    [
+        ("tag", "v1.2.3", True),
+        ("tag", "v1.2.4", False),  # pyproject.toml declares another version
+        ("tag", "release-1.2.3", False),  # not a vX.Y.Z tag
+        ("tag", "1.2.3", False),  # the declared version, but no v: only the format check stops it
+        ("branch", "main", True),  # a dry run checks no tag
+    ],
+)
+def test_pypi_refuses_a_tag_pyproject_toml_does_not_declare(tmp_path, ref_type, ref_name, ok):
+    pyproject = '[project]\nname = "tenish-gojira"\nversion = "1.2.3"\n'
+    (tmp_path / "pyproject.toml").write_text(pyproject)
+    env_file = tmp_path / "github_env"
+    proc = subprocess.run(
+        ["bash", "-e", "-c", _pypi_version_step()], cwd=tmp_path, capture_output=True, text=True,
+        env={"PATH": os.environ["PATH"], "GITHUB_REF_TYPE": ref_type, "GITHUB_REF_NAME": ref_name,
+             "GITHUB_ENV": str(env_file)},
+    )
+    assert (proc.returncode == 0) is ok, proc.stdout + proc.stderr
+    if ok:
+        assert env_file.read_text() == "VERSION=1.2.3\n"
+
+
+@pytest.mark.parametrize(("tag_main", "ok"), [(True, True), (False, False)])
+def test_pypi_refuses_a_tag_that_is_not_on_main(tmp_path, tag_main, ok):
+    """A tag on a commit main doesn't contain would publish code CI never ran."""
+    if not shutil.which("git"):
+        pytest.skip("needs git")
+
+    def git(*args):
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args],
+                       cwd=tmp_path, check=True, capture_output=True)
+
+    git("init", "-q", "-b", "main")
+    git("commit", "-q", "--allow-empty", "-m", "on main")
+    git("update-ref", "refs/remotes/origin/main", "HEAD")
+    if not tag_main:
+        git("checkout", "-q", "-b", "side")
+        git("commit", "-q", "--allow-empty", "-m", "never merged")
+    [step] = [s for s in yaml.safe_load(PYPI.read_text())["jobs"]["build"]["steps"]
+              if s.get("name", "").startswith("A tag points at a commit on main")]
+    assert step.get("if") == "github.ref_type == 'tag'", "a dry run from a branch isn't on main"
+    proc = subprocess.run(
+        ["bash", "-e", "-c", step["run"]],
+        cwd=tmp_path, capture_output=True, text=True,
+        env={"PATH": os.environ["PATH"], "GITHUB_REF_NAME": "v1.2.3"},
+    )
+    assert (proc.returncode == 0) is ok, proc.stdout + proc.stderr

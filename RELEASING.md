@@ -26,8 +26,9 @@ the steps, this file is the checklist around it.
    image is built as `gojira:vX.Y.Z@sha256:<digest>` and `/healthz` reports the
    version. Between releases an install names its build `vX.Y.Z-<n>-g<commit>`.
 7. **PyPI gets the package.** The pushed tag runs `.github/workflows/pypi.yml`,
-   which builds the sdist and wheel at the tag and publishes them as
-   `tenish-gojira` by Trusted Publishing. Check the run passed
+   which refuses a tag that isn't on main, builds the sdist and wheel at the tag
+   in a job with no upload token, and publishes them as `tenish-gojira` by
+   Trusted Publishing from a job that only downloads those files. Check the run passed
    (`gh run list --workflow pypi.yml --limit 1`) and that
    https://pypi.org/project/tenish-gojira/ shows the version. A failed run is
    re-run from the tag: `gh workflow run pypi.yml --ref vX.Y.Z`. The upload
