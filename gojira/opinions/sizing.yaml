@@ -57,15 +57,19 @@ classes:
     limits: { cpu: "1", memory: 1Gi }
     hpa: null
     strategy: Recreate
+    # The same 3-second deadline as gateway, for the same reason: one pod,
+    # Recreate, so a liveness restart is an outage and loses the task in
+    # flight. An agent busy with a tool call missed the 1 s default while
+    # perfectly alive (2026-12-02).
     probes:
       # a2a transport serves /healthz on APP_PORT; an http readiness probe is
       # also what makes the generator emit a Service for this class.
-      readiness: { type: http, path: /healthz }
+      readiness: { type: http, path: /healthz, timeout_seconds: 3 }
       # http, not tcp: a hung agent keeps its socket open — a tcp check
       # passes while the agent is dead to the world. Learned live (a Slack agent,
       # 2026-07-26, as a hand-edit the regenerator later reclaimed); safe as
       # a class opinion since the agent SDK serves /healthz.
-      liveness: { type: http, path: /healthz }
+      liveness: { type: http, path: /healthz, timeout_seconds: 3 }
 
   cron:
     requests: { cpu: 250m, memory: 256Mi }

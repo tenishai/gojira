@@ -298,6 +298,14 @@ def read_app_needs(gojira_yaml_text: str) -> dict:
     health = doc.get("health")
     if isinstance(health, str) and health.startswith("/"):
         needs["health"] = health
+    # How long a probe waits for the app's answer, in seconds. A class opinion
+    # sets one for the one-pod classes (gateway, agent); an app that leaves such
+    # a class, or whose health check is slow by nature, says its own here. Not
+    # a bool (True is 1), and 1-60: Kubernetes' floor is 1, and a minute is a
+    # probe that no longer probes.
+    timeout = doc.get("health_timeout_seconds")
+    if isinstance(timeout, int) and not isinstance(timeout, bool) and 1 <= timeout <= 60:
+        needs["health_timeout_seconds"] = timeout
     raw_admin = doc.get("admin_port")
     # bool is an int in Python, so `admin_port: true` would render
     # `containerPort: True` and break every apply until hand-fixed; and an
@@ -643,6 +651,9 @@ class GeneratorSpec(BaseModel):
     # them, and adopt mode reads them from the deployment the app already runs.
     port: int = APP_PORT
     health: str = ""  # empty: the class's probe path
+    # Seconds a probe waits for the app (`health_timeout_seconds:` in gojira.yaml);
+    # None = the class opinion, and Kubernetes' 1 s where the class sets none.
+    health_timeout_seconds: int | None = None
     # The CPU architecture the image is built for and the pod is scheduled
     # on. None: the contract did not say, so the platform's default applies
     # (defaults.arch; amd64 when the operator set none) — a platform fact
@@ -684,6 +695,10 @@ class GeneratorSpec(BaseModel):
             raise ValueError(f"port must be 1-65535, got {self.port!r}")
         if self.health and not self.health.startswith("/"):
             raise ValueError(f"health must be an absolute path, got {self.health!r}")
+        if self.health_timeout_seconds is not None and not (1 <= self.health_timeout_seconds <= 60):
+            raise ValueError(
+                f"health_timeout_seconds must be 1-60, got {self.health_timeout_seconds!r}"
+            )
         if self.admin_port == self.port:
             raise ValueError("admin_port must differ from the app port")
         if self.arch is not None and self.arch not in ARCHES:
@@ -1131,11 +1146,17 @@ def render(spec: GeneratorSpec) -> dict[str, str]:
         if spec.overrides.hpa is not None and cls.hpa is not None:
             cls.hpa = spec.overrides.hpa.apply(cls.hpa)
     # Effective probes: the class's shape (http/tcp, which probes exist),
-    # with the contract's health path where the class probes over http.
-    probes = {
-        name: (p.model_copy(update={"path": spec.health}) if spec.health and p.type == "http" else p)
-        for name, p in cls.probes.items()
-    }
+    # with the contract's health path where the class probes over http, and
+    # the contract's deadline on every probe when it names one (it beats the
+    # class's: the app knows how slow its own health check is).
+    probes = {}
+    for name, p in cls.probes.items():
+        update = {}
+        if spec.health and p.type == "http":
+            update["path"] = spec.health
+        if spec.health_timeout_seconds is not None:
+            update["timeout_seconds"] = spec.health_timeout_seconds
+        probes[name] = p.model_copy(update=update) if update else p
     ctx = {
         "spec": spec,
         "cls": cls,

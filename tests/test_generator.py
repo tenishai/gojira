@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from gojira.generator import Identity, EnvSpec, GeneratorSpec, render
+from gojira.generator import EnvSpec, GeneratorSpec, Identity, read_app_needs, render
 
 GOLDEN_DIR = Path(__file__).parent / "golden"
 
@@ -672,3 +672,43 @@ def test_workflows_fetch_the_tools_a_bare_runner_lacks():
             assert sha in text, f"{name}: kustomize {arch} tarball not pinned by sha"
         assert f"kustomize_{KUSTOMIZE['version']}_linux_" in text
         assert "sha256sum -c" in text
+
+
+# ---- #165 follow-ups: the agent class gets the same deadline; a contract may
+# name its own, so an app keeps it when it changes class.
+
+
+def test_agent_class_gives_its_probes_three_seconds_too():
+    """An agent is the other one-pod Recreate class, with the same failure: a
+    busy agent missed the 1 s default while alive (2026-12-02)."""
+    agent = render(make_spec(workload_class="agent"))["k8s/base/deployment.yaml"]
+    assert agent.count("timeoutSeconds: 3") == 2
+
+
+def test_the_contract_names_its_own_probe_deadline_and_it_beats_the_class():
+    """`health_timeout_seconds:` renders on both probes, on a class that sets
+    none (web) and over one that does (gateway's 3)."""
+    web = render(make_spec(health_timeout_seconds=5))["k8s/base/deployment.yaml"]
+    assert web.count("timeoutSeconds: 5") == 2
+    gateway = render(make_spec(workload_class="gateway", health_timeout_seconds=10))
+    assert gateway["k8s/base/deployment.yaml"].count("timeoutSeconds: 10") == 2
+    assert "timeoutSeconds: 3" not in gateway["k8s/base/deployment.yaml"]
+
+
+def test_health_timeout_round_trips_through_the_regenerated_contract():
+    """Regeneration must not lose it (the #10 invariant): the rendered
+    gojira.yaml names the deadline and read_app_needs reads it back."""
+    rendered = render(make_spec(health_timeout_seconds=5))["gojira.yaml"]
+    assert "health_timeout_seconds: 5" in rendered
+    assert read_app_needs(rendered)["health_timeout_seconds"] == 5
+    assert "health_timeout_seconds" not in render(make_spec())["gojira.yaml"]
+
+
+def test_health_timeout_outside_one_to_sixty_or_not_a_number_is_not_a_deadline():
+    for bad in ("0", "61", "true", '"3"', "-1", "null", "3.5"):
+        needs = read_app_needs(f"app: a\nhealth_timeout_seconds: {bad}\n")
+        assert "health_timeout_seconds" not in needs, bad
+    assert read_app_needs("app: a\nhealth_timeout_seconds: 60\n")["health_timeout_seconds"] == 60
+    for bad in (0, 61):
+        with pytest.raises(ValueError, match="health_timeout_seconds"):
+            make_spec(health_timeout_seconds=bad)

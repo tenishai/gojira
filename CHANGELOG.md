@@ -6,8 +6,20 @@ All notable changes to Gojira are documented here. The format loosely follows
 
 ## [Unreleased]
 
+### Added
+
+- **`health_timeout_seconds:` in the contract.** Seconds a probe waits for the app
+  (1-60), beside `health:`'s path. It beats the class's deadline, so an app keeps
+  its own when it changes class (a room moving from `gateway` to `web` would
+  otherwise fall back to Kubernetes' 1 second), and an app whose health check is
+  slow by nature can say so without a class change. Regeneration keeps it.
+
 ### Changed
 
+- **An `agent` app's health probes wait 3 seconds too.** The same one-pod Recreate
+  shape as `gateway` below, the same failure: an agent busy with a tool call missed
+  the 1 s default while perfectly alive, and until daedalus 0.11.1 a liveness
+  restart also cost it every Slack thread it held. Picked up at the next render.
 - **A `gateway` app's health probes wait 3 seconds for an answer.** The template
   set no `timeoutSeconds`, so every probe ran on Kubernetes' default of 1 second.
   A gateway is one pod with no second replica: a single-process app that was

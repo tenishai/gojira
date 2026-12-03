@@ -96,6 +96,9 @@ node_selector:                # added to the pod verbatim (how this cluster prov
 {% if spec.health %}
 health: {{ spec.health }}
 {% endif %}
+{% if spec.health_timeout_seconds %}
+health_timeout_seconds: {{ spec.health_timeout_seconds }}
+{% endif %}
 {% if spec.admin_port %}
 admin_port: {{ spec.admin_port }}
 {% endif %}
