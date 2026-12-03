@@ -6,6 +6,23 @@ All notable changes to Gojira are documented here. The format loosely follows
 
 ## [Unreleased]
 
+Nothing yet.
+
+## [v1.4.0] - 2026-12-02
+
+### Upgrading
+
+- The runner knob is `GOJIRA_CI_RUNNER` in `gojira.env` (was `CI_RUNNER`). An
+  install that names a runner should provision each managed repo once on this
+  version before ever emptying the knob: that provision writes the repo's
+  `GOJIRA_CI_RUNNER` variable and removes the old `CI_RUNNER` only while the two
+  agree (#155, #156).
+- `gateway` and `agent` apps pick up the 3-second probe deadline at their next
+  render (Provision again, or the next contract change); nothing restarts on the
+  install itself (#165, #167).
+- `make uninstall` now runs `terraform init` itself; a Mac install no longer
+  dirties the provider lock (#161).
+
 ### Added
 
 - **`health_timeout_seconds:` in the contract.** Seconds a probe waits for the app
