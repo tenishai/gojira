@@ -59,6 +59,27 @@ _MERGE_REFUSAL = re.compile(
 )
 
 
+# The two refusals that are not a person's to settle (#164). "Base branch was
+# modified" asks for a retry in so many words: a commit landed on the base
+# between the mergeability check and the merge. "not mergeable" while GitHub's
+# background check has not run yet is a race Gojira's own refresh (a force-push
+# of the setup branch) creates; the same words with a known state are a real
+# conflict or rule, and those stay a person's merge.
+_BASE_MOVED = re.compile(r"base branch was modified", re.IGNORECASE)
+_NOT_MERGEABLE = re.compile(r"not mergeable", re.IGNORECASE)
+
+
+def merge_base_moved(exc: GitHubError) -> bool:
+    """GitHub asked for the merge again: the base moved under the check."""
+    return bool(_BASE_MOVED.search(str(exc)))
+
+
+def merge_not_mergeable(exc: GitHubError) -> bool:
+    """GitHub said the PR is not mergeable; whether that is a race or a real
+    refusal is for `pr_mergeable` to say."""
+    return bool(_NOT_MERGEABLE.search(str(exc)))
+
+
 def merge_refused(exc: GitHubError) -> bool:
     """GitHub refused THIS merge (405 not mergeable or rules, 409 head changed,
     422 validation; or gh's text saying one of those), as opposed to the call
@@ -100,6 +121,13 @@ class GitHubClient(ABC):
     @abstractmethod
     def pr_merged(self, repo: str, pr_url: str) -> bool:
         """Whether this specific PR has been merged."""
+        ...
+
+    @abstractmethod
+    def pr_mergeable(self, repo: str, pr_url: str) -> bool | None:
+        """Whether GitHub would merge this PR now: True, False (a conflict or a
+        rule), or None while its background mergeability check has not run
+        since the last head or base change (#164)."""
         ...
 
     @abstractmethod
@@ -292,6 +320,18 @@ class GhCLI(_LocalGit, GitHubClient):
              "--json", "state", "--jq", '.state == "MERGED"']
         )
         return out.strip() == "true"
+
+    def pr_mergeable(self, repo: str, pr_url: str) -> bool | None:
+        # gh renders GitHub's null/true/false as UNKNOWN/MERGEABLE/CONFLICTING.
+        out = self._exec(
+            [self._gh, "pr", "view", pr_url, "--repo", repo,
+             "--json", "mergeable", "--jq", ".mergeable"]
+        ).strip().upper()
+        if out == "MERGEABLE":
+            return True
+        if out == "CONFLICTING":
+            return False
+        return None
 
     def default_branch(self, repo: str) -> str:
         return self._exec(
@@ -507,6 +547,13 @@ class GitHubAppClient(_LocalGit, GitHubClient):
         r = self._request("GET", f"/repos/{repo}/pulls/{number}", repo)
         self._check(r, f"check merged state of PR {pr_url}")
         return bool(r.json()["merged"])
+
+    def pr_mergeable(self, repo: str, pr_url: str) -> bool | None:
+        number = int(pr_url.rstrip("/").rsplit("/", 1)[-1])
+        r = self._request("GET", f"/repos/{repo}/pulls/{number}", repo)
+        self._check(r, f"check mergeability of PR {pr_url}")
+        mergeable = r.json().get("mergeable")
+        return None if mergeable is None else bool(mergeable)
 
     def default_branch(self, repo: str) -> str:
         r = self._request("GET", f"/repos/{repo}", repo)

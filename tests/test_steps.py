@@ -22,6 +22,7 @@ from gojira.provisioner import (
     provision_app,
 )
 from gojira.github import GitHubError, merge_refused
+from gojira import steps
 from gojira.steps import (
     DEPLOY_ROLES,
     MANAGED_LABEL,
@@ -339,6 +340,108 @@ def test_merge_setup_pr_refused_by_a_rule_leaves_the_pr_for_a_person(single_env)
     assert ctx.app.setup_pr_url == "https://github.com/acme/agent-clio/pull/1"   # kept: the sync finds it
     assert ctx.app.status == AppStatus.AWAITING_PR
     assert github.merged == []
+
+
+# ---- #164: the merge waits for GitHub's mergeability check and retries the two
+# answers that ask for a retry; a real refusal is still a person's merge.
+
+
+def _no_sleep(monkeypatch):
+    slept = []
+    monkeypatch.setattr(steps, "_sleep", lambda seconds: slept.append(seconds))
+    return slept
+
+
+def test_merge_setup_pr_waits_for_the_mergeability_check(single_env, monkeypatch):
+    """GitHub answers `mergeable: null` until its background check has run after
+    the push; merging before that gets a 405 for a clean PR. The step reads the
+    PR until the answer is known, then merges once."""
+    slept = _no_sleep(monkeypatch)
+    github = FakeGitHubClient()
+    github.mergeable_answers = [None, None, True]
+    ctx = _merge_ctx(single_env, github)
+    result = MergeSetupPr().apply(ctx)
+    assert github.merged == ["https://github.com/acme/agent-clio/pull/1"]
+    assert github.calls.count("pr_mergeable:https://github.com/acme/agent-clio/pull/1") == 3
+    assert slept == [steps._MERGEABLE_POLL_SECONDS] * 2
+    assert ctx.app.status == AppStatus.ACTIVE
+    assert "merged" in result
+
+
+def test_merge_setup_pr_gives_up_waiting_and_lets_github_answer(single_env, monkeypatch):
+    """A check that never comes does not hold the provision: after the bounded
+    wait the merge is tried anyway and GitHub's answer decides."""
+    _no_sleep(monkeypatch)
+    clock = iter([0.0, 0.0, 10.0, 20.0, 40.0, 40.0, 40.0, 40.0])
+    monkeypatch.setattr(steps.time, "monotonic", lambda: next(clock))
+    github = FakeGitHubClient()
+    github.mergeable_answers = [None] * 10
+    ctx = _merge_ctx(single_env, github)
+    MergeSetupPr().apply(ctx)
+    assert github.merged == ["https://github.com/acme/agent-clio/pull/1"]
+    assert ctx.app.status == AppStatus.ACTIVE
+
+
+def test_merge_setup_pr_tries_again_when_the_base_moved(single_env, monkeypatch):
+    """"Base branch was modified. Review and try the merge again." is a request,
+    not a refusal: a commit landed on main between the check and the merge."""
+    _no_sleep(monkeypatch)
+    github = FakeGitHubClient()
+    github.merge_errors = [GitHubError(
+        'merge PR … failed: 405 {"message":"Base branch was modified. Review and try the merge again."}',
+        status=405)]
+    ctx = _merge_ctx(single_env, github)
+    MergeSetupPr().apply(ctx)
+    assert github.merged == ["https://github.com/acme/agent-clio/pull/1"]
+    assert github.calls.count("merge_pr:https://github.com/acme/agent-clio/pull/1") == 2
+    assert ctx.app.status == AppStatus.ACTIVE
+    assert ctx.app.setup_pr_url is None
+
+
+def test_merge_setup_pr_tries_again_when_not_mergeable_is_the_unrun_check(single_env, monkeypatch):
+    """405 "not mergeable" while GitHub still says `mergeable: null` is the race,
+    not a conflict: the step tries again once the check has run."""
+    _no_sleep(monkeypatch)
+    github = FakeGitHubClient()
+    github.mergeable_answers = [True, None, True]   # before merge 1; the look after its 405; before merge 2
+    github.merge_errors = [GitHubError(
+        'merge PR … failed: 405 {"message":"Pull Request is not mergeable"}', status=405)]
+    ctx = _merge_ctx(single_env, github)
+    MergeSetupPr().apply(ctx)
+    assert github.merged == ["https://github.com/acme/agent-clio/pull/1"]
+    assert ctx.app.status == AppStatus.ACTIVE
+
+
+def test_merge_setup_pr_not_mergeable_with_a_known_state_is_a_persons_merge(single_env, monkeypatch):
+    """The same 405 while GitHub says `mergeable: false` is a real conflict or
+    rule: left open for a person, one merge asked for."""
+    _no_sleep(monkeypatch)
+    github = FakeGitHubClient()
+    github.mergeable_answers = [False, False]
+    github.merge_error = GitHubError(
+        'merge PR … failed: 405 {"message":"Pull Request is not mergeable"}', status=405)
+    ctx = _merge_ctx(single_env, github)
+    result = MergeSetupPr().apply(ctx)
+    assert result.startswith("left open: GitHub refused the merge")
+    assert github.merged == []
+    assert github.calls.count("merge_pr:https://github.com/acme/agent-clio/pull/1") == 1
+    assert ctx.app.status == AppStatus.AWAITING_PR
+    assert ctx.app.setup_pr_url == "https://github.com/acme/agent-clio/pull/1"
+
+
+def test_merge_setup_pr_a_base_that_keeps_moving_is_left_for_a_person(single_env, monkeypatch):
+    """The retries are bounded: a base that moves under every attempt ends as a
+    person's merge, not an endless loop."""
+    _no_sleep(monkeypatch)
+    github = FakeGitHubClient()
+    github.merge_error = GitHubError(
+        'merge PR … failed: 405 {"message":"Base branch was modified. Review and try the merge again."}',
+        status=405)
+    ctx = _merge_ctx(single_env, github)
+    result = MergeSetupPr().apply(ctx)
+    assert result.startswith("left open")
+    assert github.calls.count("merge_pr:https://github.com/acme/agent-clio/pull/1") == steps._MERGE_ATTEMPTS
+    assert ctx.app.status == AppStatus.AWAITING_PR
 
 
 def test_merge_setup_pr_failed_call_fails_the_step(single_env):

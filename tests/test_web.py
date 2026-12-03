@@ -667,6 +667,40 @@ def test_reprovision_of_auto_merge_app_merges_a_fresh_pr(session_factory):
     assert gh.merged == [first_pr, second_pr]  # both PRs actually merged
 
 
+def test_provision_merges_once_github_has_judged_the_fresh_branch(session_factory, monkeypatch):
+    """#164 through provision_app: the room's repo answers `mergeable: null` for
+    two reads after the push and "Base branch was modified" to the first merge
+    (an avatar commit landed on main meanwhile). The app ends active with the
+    PR merged, not awaiting_pr with a clean PR nobody was told about."""
+    from gojira import steps
+    from gojira.github import GitHubError
+
+    monkeypatch.setattr(steps, "_sleep", lambda seconds: None)
+    gh = _RefreshingGitHubClient()
+    gh.mergeable_answers = [None, None, True]
+    gh.merge_errors = [GitHubError(
+        'merge PR … failed: 405 {"message":"Base branch was modified. Review and try the merge again."}',
+        status=405)]
+    clients = service.ProvisionClients(
+        gcp=FakeGCPClient(), github=gh, kubectl_for=KubectlFactory()
+    )
+    client = TestClient(create_app(session_factory, clients=clients))
+    _register_three(session_factory)
+
+    resp = client.post("/api/v1/apps", json=_api_body(auto_merge_setup_pr=True))
+    app_id = resp.json()["id"]
+    deadline = time.time() + 5
+    while time.time() < deadline:
+        status = client.get(f"/api/v1/apps/{app_id}").json()
+        if status["status"] in ("active", "failed"):
+            break
+        time.sleep(0.05)
+    assert status["status"] == "active"
+    assert gh.merged == ["https://github.com/acme/agent-clio/pull/1"] or len(gh.merged) == 1
+    assert gh.calls.count(f"merge_pr:{gh.merged[0]}") == 2
+    assert status["setup_pr_url"] in (None, "")
+
+
 def test_api_connect_no_dockerfile_422(session_factory):
     clients = service.ProvisionClients(
         gcp=FakeGCPClient(),
