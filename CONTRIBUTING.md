@@ -51,7 +51,9 @@ The first run bumps the version in `pyproject.toml`, `gojira/__init__.py` and
 names the version), commits that as `release: v1.2.0` on a branch
 `release/v1.2.0`, pushes it and opens the pull request. The second run, which
 sees the version already on `main`, tags that commit, pushes the tag and
-publishes a GitHub release with generated notes. `scripts/release.sh` refuses to
+publishes a GitHub release with generated notes; the pushed tag also runs
+`.github/workflows/pypi.yml`, which publishes `tenish-gojira` to pypi.org
+(RELEASING.md). `scripts/release.sh` refuses to
 run off `main`, with tracked changes, behind `origin/main`, for a tag that
 exists, or while a release pull request is still open. Nothing in it pushes to
 `main`. Every install that pulls `main` afterwards builds

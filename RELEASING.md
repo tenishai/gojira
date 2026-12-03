@@ -30,7 +30,10 @@ the steps, this file is the checklist around it.
    `tenish-gojira` by Trusted Publishing. Check the run passed
    (`gh run list --workflow pypi.yml --limit 1`) and that
    https://pypi.org/project/tenish-gojira/ shows the version. A failed run is
-   re-run from the tag: `gh workflow run pypi.yml --ref vX.Y.Z`.
+   re-run from the tag: `gh workflow run pypi.yml --ref vX.Y.Z`. The upload
+   needs a trusted publisher on pypi.org, set up once by a PyPI owner of
+   `tenish-gojira`: owner `tenishai`, repository `gojira`, workflow `pypi.yml`,
+   environment `pypi`. No token is stored in the repository.
 
 `scripts/release.sh` refuses to run off `main`, with tracked changes, behind
 `origin/main`, for a tag that exists, or while a release PR is still open.
