@@ -8,6 +8,21 @@ All notable changes to Gojira are documented here. The format loosely follows
 
 ### Fixed
 
+- **A build never waits on apt.** The contract check read `gojira.yaml` with
+  PyYAML, and on GitHub's bare `actions-runner` image (python3, no pip) it fell
+  back to `sudo apt-get update`. On 2026-12-01 Canonical's mirrors went down and
+  every prod build sat in that step for 4 to 15 minutes; a kobo agent was marked
+  failed while its build was still waiting. The check now fetches one PyYAML
+  6.0.3 wheel from PyPI, pinned by sha256 per python3 and machine (3.12 and 3.13,
+  x86_64 and aarch64), with a 60-second limit, and unpacks it beside the job. A
+  runner it has no wheel for, or a fetch that fails, stops in seconds and says
+  to put `python3-yaml` in the runner's image. Measured on the runner image prod
+  uses: 3.5 seconds, under emulation.
+- **A runner that carries gcloud uses it.** `setup-gcloud` downloaded a fresh SDK
+  on every build (about a minute on a self-hosted runner). A step now checks for
+  `gcloud` and `kubectl` on the runner and passes `skip_install` when both are
+  there, so a runner image built with them, and GitHub's hosted runners, skip
+  the download.
 - **`make uninstall` initialises terraform before it destroys.** The destroy path
   skipped `terraform init`; on a machine whose cached provider was not in the lock
   file (a Mac, after the lock was reset to the committed one) it refused with

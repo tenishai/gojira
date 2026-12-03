@@ -40,6 +40,38 @@ KUSTOMIZE = {
         "arm64": "9867b76482cfc6d25b546abc1d2b5a32bd137505aba640649b4b378f64f6d68f",
     },
 }
+# The PyYAML the generated contract check fetches when the runner's python3
+# has none (GitHub's bare actions-runner image: python3, no pip). One wheel
+# per python3 and machine the check knows, keyed "cp<major><minor>-<uname -m>",
+# each pinned by the sha256 PyPI publishes. A runner outside this table is told
+# to carry python3-yaml in its image; apt is never tried (Canonical's mirrors
+# hung every prod build for 15 minutes on 2026-12-01).
+_PYYAML_FILES = "https://files.pythonhosted.org/packages"
+PYYAML = {
+    "version": "6.0.3",
+    "wheels": {
+        "cp312-x86_64": (
+            f"{_PYYAML_FILES}/8b/9d/b3589d3877982d4f2329302ef98a8026e7f4443c765c46cfecc8858c6b4b/"
+            "pyyaml-6.0.3-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+            "ba1cc08a7ccde2d2ec775841541641e4548226580ab850948cbfda66a1befcdc",
+        ),
+        "cp312-aarch64": (
+            f"{_PYYAML_FILES}/ed/23/7a778b6bd0b9a8039df8b1b1d80e2e2ad78aa04171592c8a5c43a56a6af4/"
+            "pyyaml-6.0.3-cp312-cp312-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl",
+            "9149cad251584d5fb4981be1ecde53a1ca46c891a79788c0df828d2f166bda28",
+        ),
+        "cp313-x86_64": (
+            f"{_PYYAML_FILES}/74/27/e5b8f34d02d9995b80abcef563ea1f8b56d20134d8f4e5e81733b1feceb2/"
+            "pyyaml-6.0.3-cp313-cp313-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+            "0f29edc409a6392443abf94b9cf89ce99889a1dd5376d94316ae5145dfedd5d6",
+        ),
+        "cp313-aarch64": (
+            f"{_PYYAML_FILES}/50/31/b20f376d3f810b9b2371e72ef5adb33879b25edb7a6d072cb7ca0c486398/"
+            "pyyaml-6.0.3-cp313-cp313-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl",
+            "ee2922902c45ae8ccada2c5b501ab86c36525b883eff4255313a253a3160861c",
+        ),
+    },
+}
 
 # Kinds the app's deploy identity (roles/container.developer) cannot create
 # and must not: a base holding one fails every deploy after twenty retries
@@ -1113,6 +1145,7 @@ def render(spec: GeneratorSpec) -> dict[str, str]:
         "is_cron": spec.workload_class == "cron",
         "has_service": _has_service(cls),
         "kustomize": KUSTOMIZE,
+        "pyyaml": PYYAML,
     }
 
     files: dict[str, str] = {}

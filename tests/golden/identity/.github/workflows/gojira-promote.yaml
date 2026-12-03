@@ -64,12 +64,28 @@ jobs:
         # these manifests were rendered from — same canonical hash as
         # gojira.generator.contract_fingerprint. Fail here, before a build.
         run: |
-          # A bare self-hosted runner (GitHub's actions-runner image) has python3
-          # without pip; its sudo is passwordless, so the distro package does.
-          python3 -c 'import yaml' 2>/dev/null \
-            || python3 -m pip install -q pyyaml 2>/dev/null \
-            || { sudo apt-get -qq update && sudo apt-get -qq install -y python3-yaml >/dev/null; } \
-            || { echo "::error::this runner has no python3 with PyYAML and none could be installed"; exit 1; }
+          # GitHub's hosted runners have PyYAML. A bare self-hosted runner
+          # (GitHub's actions-runner image) has python3 without pip: fetch one
+          # pinned wheel from PyPI, time-boxed, and unpack it beside the job.
+          # Never apt: Canonical's mirrors went down and held every build
+          # for 15 minutes. The real fix is PyYAML in the runner's image.
+          if ! python3 -c 'import yaml' 2>/dev/null; then
+            want="$(python3 -c 'import sys; print("cp%d%d" % sys.version_info[:2])')-$(uname -m)"
+            case "$want" in
+              cp312-x86_64) url=https://files.pythonhosted.org/packages/8b/9d/b3589d3877982d4f2329302ef98a8026e7f4443c765c46cfecc8858c6b4b/pyyaml-6.0.3-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl; sum=ba1cc08a7ccde2d2ec775841541641e4548226580ab850948cbfda66a1befcdc ;;
+              cp312-aarch64) url=https://files.pythonhosted.org/packages/ed/23/7a778b6bd0b9a8039df8b1b1d80e2e2ad78aa04171592c8a5c43a56a6af4/pyyaml-6.0.3-cp312-cp312-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl; sum=9149cad251584d5fb4981be1ecde53a1ca46c891a79788c0df828d2f166bda28 ;;
+              cp313-x86_64) url=https://files.pythonhosted.org/packages/74/27/e5b8f34d02d9995b80abcef563ea1f8b56d20134d8f4e5e81733b1feceb2/pyyaml-6.0.3-cp313-cp313-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl; sum=0f29edc409a6392443abf94b9cf89ce99889a1dd5376d94316ae5145dfedd5d6 ;;
+              cp313-aarch64) url=https://files.pythonhosted.org/packages/50/31/b20f376d3f810b9b2371e72ef5adb33879b25edb7a6d072cb7ca0c486398/pyyaml-6.0.3-cp313-cp313-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl; sum=ee2922902c45ae8ccada2c5b501ab86c36525b883eff4255313a253a3160861c ;;
+              *) echo "::error::python3 on this runner ($want) has no PyYAML and Gojira pins no wheel for it. Put PyYAML in the runner's image (python3-yaml)."; exit 1 ;;
+            esac
+            dir="${RUNNER_TEMP:-/tmp}/gojira-pyyaml"
+            curl -fsSL --connect-timeout 10 --max-time 60 -o "$dir.whl" "$url" \
+              || { echo "::error::could not fetch PyYAML 6.0.3 from PyPI within 60 seconds. Put PyYAML in the runner's image (python3-yaml)."; exit 1; }
+            echo "$sum  $dir.whl" | sha256sum -c - >/dev/null \
+              || { echo "::error::the PyYAML wheel from PyPI does not match its pinned sha256"; exit 1; }
+            python3 -m zipfile -e "$dir.whl" "$dir"
+            export PYTHONPATH="$dir"
+          fi
           actual=$(python3 -c 'import hashlib, json, yaml; doc = yaml.safe_load(open("gojira.yaml")); print(hashlib.sha256(json.dumps(doc, sort_keys=True, separators=(",", ":"), default=str).encode()).hexdigest())')
           if [ "$actual" != "$GOJIRA_CONTRACT" ]; then
             echo "::error::k8s/ and workflows are stale for this gojira.yaml (contract $actual, manifests rendered from $GOJIRA_CONTRACT). Merge Gojira's setup PR, or press Provision again, then redeploy."
@@ -82,7 +98,22 @@ jobs:
           workload_identity_provider: ${{ vars.GOJIRA_QA_WIF_PROVIDER }}
           service_account: ${{ vars.GOJIRA_QA_DEPLOY_SA }}
 
+      - name: Does the runner carry gcloud
+        # A runner image that ships gcloud and kubectl (GitHub's hosted ones,
+        # or a self-hosted image built for it) is used as it is: setup-gcloud
+        # otherwise downloads a fresh SDK on every build, about a minute.
+        # Both or neither: the system gcloud cannot install kubectl later.
+        id: gcloud
+        run: |
+          if command -v gcloud >/dev/null && command -v kubectl >/dev/null; then
+            echo "skip_install=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip_install=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - uses: google-github-actions/setup-gcloud@e427ad8a34f8676edf47cf7d7925499adf3eb74f  # v2.2.1
+        with:
+          skip_install: ${{ steps.gcloud.outputs.skip_install }}
 
       - name: Tools the runner may lack
         # GitHub's hosted runners carry all of these. A self-hosted runner
@@ -248,12 +279,28 @@ jobs:
         # these manifests were rendered from — same canonical hash as
         # gojira.generator.contract_fingerprint. Fail here, before a build.
         run: |
-          # A bare self-hosted runner (GitHub's actions-runner image) has python3
-          # without pip; its sudo is passwordless, so the distro package does.
-          python3 -c 'import yaml' 2>/dev/null \
-            || python3 -m pip install -q pyyaml 2>/dev/null \
-            || { sudo apt-get -qq update && sudo apt-get -qq install -y python3-yaml >/dev/null; } \
-            || { echo "::error::this runner has no python3 with PyYAML and none could be installed"; exit 1; }
+          # GitHub's hosted runners have PyYAML. A bare self-hosted runner
+          # (GitHub's actions-runner image) has python3 without pip: fetch one
+          # pinned wheel from PyPI, time-boxed, and unpack it beside the job.
+          # Never apt: Canonical's mirrors went down and held every build
+          # for 15 minutes. The real fix is PyYAML in the runner's image.
+          if ! python3 -c 'import yaml' 2>/dev/null; then
+            want="$(python3 -c 'import sys; print("cp%d%d" % sys.version_info[:2])')-$(uname -m)"
+            case "$want" in
+              cp312-x86_64) url=https://files.pythonhosted.org/packages/8b/9d/b3589d3877982d4f2329302ef98a8026e7f4443c765c46cfecc8858c6b4b/pyyaml-6.0.3-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl; sum=ba1cc08a7ccde2d2ec775841541641e4548226580ab850948cbfda66a1befcdc ;;
+              cp312-aarch64) url=https://files.pythonhosted.org/packages/ed/23/7a778b6bd0b9a8039df8b1b1d80e2e2ad78aa04171592c8a5c43a56a6af4/pyyaml-6.0.3-cp312-cp312-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl; sum=9149cad251584d5fb4981be1ecde53a1ca46c891a79788c0df828d2f166bda28 ;;
+              cp313-x86_64) url=https://files.pythonhosted.org/packages/74/27/e5b8f34d02d9995b80abcef563ea1f8b56d20134d8f4e5e81733b1feceb2/pyyaml-6.0.3-cp313-cp313-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl; sum=0f29edc409a6392443abf94b9cf89ce99889a1dd5376d94316ae5145dfedd5d6 ;;
+              cp313-aarch64) url=https://files.pythonhosted.org/packages/50/31/b20f376d3f810b9b2371e72ef5adb33879b25edb7a6d072cb7ca0c486398/pyyaml-6.0.3-cp313-cp313-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl; sum=ee2922902c45ae8ccada2c5b501ab86c36525b883eff4255313a253a3160861c ;;
+              *) echo "::error::python3 on this runner ($want) has no PyYAML and Gojira pins no wheel for it. Put PyYAML in the runner's image (python3-yaml)."; exit 1 ;;
+            esac
+            dir="${RUNNER_TEMP:-/tmp}/gojira-pyyaml"
+            curl -fsSL --connect-timeout 10 --max-time 60 -o "$dir.whl" "$url" \
+              || { echo "::error::could not fetch PyYAML 6.0.3 from PyPI within 60 seconds. Put PyYAML in the runner's image (python3-yaml)."; exit 1; }
+            echo "$sum  $dir.whl" | sha256sum -c - >/dev/null \
+              || { echo "::error::the PyYAML wheel from PyPI does not match its pinned sha256"; exit 1; }
+            python3 -m zipfile -e "$dir.whl" "$dir"
+            export PYTHONPATH="$dir"
+          fi
           actual=$(python3 -c 'import hashlib, json, yaml; doc = yaml.safe_load(open("gojira.yaml")); print(hashlib.sha256(json.dumps(doc, sort_keys=True, separators=(",", ":"), default=str).encode()).hexdigest())')
           if [ "$actual" != "$GOJIRA_CONTRACT" ]; then
             echo "::error::k8s/ and workflows are stale for this gojira.yaml (contract $actual, manifests rendered from $GOJIRA_CONTRACT). Merge Gojira's setup PR, or press Provision again, then redeploy."
@@ -266,7 +313,22 @@ jobs:
           workload_identity_provider: ${{ vars.GOJIRA_PROD_WIF_PROVIDER }}
           service_account: ${{ vars.GOJIRA_PROD_DEPLOY_SA }}
 
+      - name: Does the runner carry gcloud
+        # A runner image that ships gcloud and kubectl (GitHub's hosted ones,
+        # or a self-hosted image built for it) is used as it is: setup-gcloud
+        # otherwise downloads a fresh SDK on every build, about a minute.
+        # Both or neither: the system gcloud cannot install kubectl later.
+        id: gcloud
+        run: |
+          if command -v gcloud >/dev/null && command -v kubectl >/dev/null; then
+            echo "skip_install=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip_install=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - uses: google-github-actions/setup-gcloud@e427ad8a34f8676edf47cf7d7925499adf3eb74f  # v2.2.1
+        with:
+          skip_install: ${{ steps.gcloud.outputs.skip_install }}
 
       - name: Tools the runner may lack
         # GitHub's hosted runners carry all of these. A self-hosted runner

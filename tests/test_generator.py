@@ -371,6 +371,82 @@ def test_ci_check_computes_the_same_hash_as_the_generator(tmp_path):
     assert run(files["gojira.yaml"] + "secrets_from: [added-later]\n") == 1
 
 
+def _bare_runner(tmp_path, uname="x86_64"):
+    """A PATH shaped like GitHub's bare actions-runner image: a python3 with
+    no PyYAML (a venv of this interpreter, stdlib only), uname answering as
+    the runner's machine, and a curl stub that serves FAKE_WHEEL or fails."""
+    import subprocess
+    import sys
+
+    venv = tmp_path / "venv"
+    subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(venv)], check=True)
+    stubs = tmp_path / "stubs"
+    stubs.mkdir()
+    (stubs / "uname").write_text(f"#!/bin/sh\necho {uname}\n")
+    (stubs / "curl").write_text(
+        '#!/bin/sh\n[ -n "$FAKE_CURL_FAIL" ] && exit 28\n'
+        'while [ $# -gt 0 ]; do [ "$1" = -o ] && out=$2; shift; done\n'
+        'cp "$FAKE_WHEEL" "$out"\n')
+    for stub in ("uname", "curl"):
+        (stubs / stub).chmod(0o755)
+    return f"{stubs}:{venv / 'bin'}:{os.environ['PATH']}"
+
+
+def test_contract_check_fetches_pinned_pyyaml_on_a_bare_runner(tmp_path, monkeypatch):
+    """Run the check where python3 has no PyYAML. It fetches the pinned
+    wheel, checks its sha256, unpacks it and hashes the contract, without
+    apt (Canonical's mirrors held every prod build for 15 minutes on
+    2026-12-01). Every way it cannot fetch one stops in seconds and says
+    what the runner's image needs."""
+    import hashlib
+    import subprocess
+    import sys
+    import time
+    import zipfile
+
+    import gojira.generator as gen
+
+    # A wheel of the PyYAML this interpreter runs, served by the curl stub.
+    wheel = tmp_path / "pyyaml.whl"
+    pkg = Path(yaml.__file__).parent
+    with zipfile.ZipFile(wheel, "w") as z:
+        for f in pkg.rglob("*"):
+            if f.is_file() and "__pycache__" not in f.parts:
+                z.write(f, f"yaml/{f.relative_to(pkg)}")
+    key = "cp%d%d-x86_64" % sys.version_info[:2]
+    sum = hashlib.sha256(wheel.read_bytes()).hexdigest()
+    monkeypatch.setattr(gen, "PYYAML", {"version": "test", "wheels": {key: ("https://pypi.invalid/w.whl", sum)}})
+
+    files = render(make_spec())
+    wf = yaml.safe_load(files[".github/workflows/gojira-ci.yaml"])
+    step = next(s for s in wf["jobs"]["build-and-deploy-dev"]["steps"]
+                if s.get("name") == "Verify manifests match gojira.yaml")
+    (tmp_path / "gojira.yaml").write_text(files["gojira.yaml"])
+
+    def run(uname="x86_64", **env):
+        work = tmp_path / f"run-{len(list(tmp_path.glob('run-*')))}"
+        work.mkdir()
+        (work / "gojira.yaml").write_text(files["gojira.yaml"])
+        start = time.monotonic()
+        r = subprocess.run(
+            ["bash", "-e", "-c", step["run"]], cwd=work, capture_output=True, text=True,
+            env={"PATH": _bare_runner(work, uname), "HOME": str(work), "RUNNER_TEMP": str(work),
+                 "GOJIRA_CONTRACT": wf["env"]["GOJIRA_CONTRACT"], "FAKE_WHEEL": str(wheel), **env},
+        )
+        assert time.monotonic() - start < 30
+        return r.returncode, r.stdout + r.stderr
+
+    assert run() == (0, "")
+    code, out = run(uname="s390x")
+    assert code == 1 and "pins no wheel" in out and "python3-yaml" in out
+    code, out = run(FAKE_CURL_FAIL="1")
+    assert code == 1 and "within 60 seconds" in out
+    junk = tmp_path / "junk.whl"
+    junk.write_bytes(b"not the wheel")
+    code, out = run(FAKE_WHEEL=str(junk))
+    assert code == 1 and "does not match its pinned sha256" in out
+
+
 def test_stamp_contract_rewrites_only_the_fingerprint():
     from gojira.generator import contract_fingerprint, stamp_contract
 
@@ -566,12 +642,18 @@ def test_workflows_fetch_the_tools_a_bare_runner_lacks():
     deploy through actions-runner-controller died in the contract check's
     `pip install pyyaml`. The workflows now fetch what is missing, pinned,
     right after gcloud is set up and before anything uses it."""
-    from gojira.generator import KUSTOMIZE
+    from gojira.generator import KUSTOMIZE, PYYAML
 
     files = render(GOLDEN_CASES["web"])
     for name in (".github/workflows/gojira-ci.yaml", ".github/workflows/gojira-promote.yaml"):
         text = files[name]
-        assert "sudo apt-get -qq install -y python3-yaml" in text, f"{name}: no PyYAML fallback"
+        assert "apt-get" not in text, f"{name}: a build must never wait on Canonical's mirrors"
+        for url, sum in PYYAML["wheels"].values():
+            assert re.fullmatch(r"[0-9a-f]{64}", sum)
+            assert f"{url}; sum={sum}" in text, f"{name}: PyYAML wheel not pinned by sha"
+        assert "curl -fsSL --connect-timeout 10 --max-time 60" in text
+        assert "skip_install: ${{ steps.gcloud.outputs.skip_install }}" in text
+        assert text.index("Does the runner carry gcloud") < text.index("setup-gcloud@")
         tools = text.index("Tools the runner may lack")
         assert text.index("setup-gcloud@") < tools < text.index("get-gke-credentials@")
         assert "gcloud components install kubectl" in text
