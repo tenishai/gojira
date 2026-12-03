@@ -26,7 +26,10 @@ data:
       private_key_path: /secrets/github-app.pem
       webhook_secret: "${GOJIRA_WEBHOOK_SECRET}"
     database:
-      url: sqlite:////data/gojira.db
+      # The SQLite file on the /data volume unless a Secret named
+      # gojira-database (key: url) says otherwise; see docs/install.md,
+      # "Running on Postgres". The image carries both drivers.
+      url: "${GOJIRA_DATABASE_URL:-sqlite:////data/gojira.db}"
     ci:
       # A self-hosted runner label; set on every connected repo as CI_RUNNER.
       runner: "${GOJIRA_CI_RUNNER:-}"
