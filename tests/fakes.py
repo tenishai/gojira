@@ -252,6 +252,12 @@ class FakeGitHubClient(GitHubClient):
         self.variables: dict[tuple[str, str], str] = {}  # (repo, name) -> value
         self.public_repos: set[str] = set()  # repo_is_public(); everything else is private
         self.merge_error: Exception | None = None  # merge_pr raises this when set
+        # merge_pr raises these one per call, before falling back to merge_error
+        # (a GitHub that says "try again" once, then merges).
+        self.merge_errors: list[Exception] = []
+        # pr_mergeable answers these one per call, then True (GitHub's
+        # background check: None until it has run, #164).
+        self.mergeable_answers: list = []
         self.committed = False
         self.pushed = None
         self.tags: list[tuple[str, str, str]] = []  # (repo, tag, sha)
@@ -288,6 +294,12 @@ class FakeGitHubClient(GitHubClient):
     def pr_merged(self, repo, pr_url):
         """Whether this specific PR has been merged (tracked by URL)."""
         return pr_url in self.merged_urls
+
+    def pr_mergeable(self, repo, pr_url):
+        self.calls.append(f"pr_mergeable:{pr_url}")
+        if self.mergeable_answers:
+            return self.mergeable_answers.pop(0)
+        return True
 
     def head_sha(self, repo):
         return "abc123def456"
@@ -359,6 +371,8 @@ class FakeGitHubClient(GitHubClient):
 
     def merge_pr(self, repo, pr_url):
         self.calls.append(f"merge_pr:{pr_url}")
+        if self.merge_errors:
+            raise self.merge_errors.pop(0)
         if self.merge_error is not None:   # tests: GitHub declines or the call fails
             raise self.merge_error
         self.merged.append(pr_url)

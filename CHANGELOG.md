@@ -8,6 +8,21 @@ All notable changes to Gojira are documented here. The format loosely follows
 
 ### Fixed
 
+- **A setup PR is merged once GitHub has judged it, and asked for again when
+  GitHub says to.** GitHub computes a pull request's mergeability in a background
+  job after every push to its head or base; until it has run, a merge is refused
+  with 405 "Pull Request is not mergeable" for a PR that is clean a second later.
+  Gojira force-pushes the setup branch and merged in the next call, so a repo on
+  the refresh path lost that race on every provision (tenishai/gojira#164: four
+  in a row, a person merged by hand). `merge_setup_pr` now reads the PR until
+  `mergeable` is known (bounded, 30 s) before each merge; retries once when GitHub
+  answers "Base branch was modified. Review and try the merge again." (a commit
+  landed on main between the check and the merge), and once more when "not
+  mergeable" comes back while the check is still unrun. A "not mergeable" with a
+  known state, a rule violation, a required review or check are still a person's
+  merge, left open with the app in `awaiting_pr`. `GitHubClient` gained
+  `pr_mergeable`.
+
 - **A build never waits on apt.** The contract check read `gojira.yaml` with
   PyYAML, and on GitHub's bare `actions-runner` image (python3, no pip) it fell
   back to `sudo apt-get update`. On 2026-12-01 Canonical's mirrors went down and

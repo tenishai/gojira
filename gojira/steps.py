@@ -38,7 +38,14 @@ from gojira.generator import (
     render,
     seed_needs,
 )
-from gojira.github import SETUP_BRANCH, GitHubClient, GitHubError, merge_refused
+from gojira.github import (
+    SETUP_BRANCH,
+    GitHubClient,
+    GitHubError,
+    merge_base_moved,
+    merge_not_mergeable,
+    merge_refused,
+)
 from gojira.k8s import K8sError, KubectlClient, kustomize_build
 from gojira.models import App, AppStatus, Environment
 from gojira.opinions import WORKLOAD_CLASSES
@@ -898,6 +905,32 @@ def _identity_summary(ctx: ProvisionContext) -> str:
     return "\n".join(lines) + "\n\n"
 
 
+# How long merge_setup_pr waits for GitHub's background mergeability check after
+# open_setup_pr pushed the branch (#164): GitHub answers `mergeable: null` and
+# refuses a merge with 405 "not mergeable" until it has run, usually within a
+# few seconds. A bounded wait, then the merge is tried regardless: GitHub's
+# answer to the merge is the truth, and a wait that never ends would hold the
+# provision.
+_MERGEABLE_WAIT_SECONDS = 30.0
+_MERGEABLE_POLL_SECONDS = 3.0
+# Merges tried before a refusal is left for a person: the first, plus one more
+# for each of the two answers that ask for a retry (the base moved; the check
+# had not run).
+_MERGE_ATTEMPTS = 3
+_sleep = time.sleep  # a seam: tests replace it, nothing else does
+
+
+def _wait_mergeable(gh: GitHubClient, repo: str, url: str) -> bool | None:
+    """GitHub's mergeability for the PR once its check has run, or None when
+    the wait ran out first. Polls because there is nothing to subscribe to."""
+    deadline = time.monotonic() + _MERGEABLE_WAIT_SECONDS
+    state = gh.pr_mergeable(repo, url)
+    while state is None and time.monotonic() < deadline:
+        _sleep(_MERGEABLE_POLL_SECONDS)
+        state = gh.pr_mergeable(repo, url)
+    return state
+
+
 class MergeSetupPr:
     """Auto-merge the setup PR when the app opted in.
 
@@ -954,24 +987,50 @@ class MergeSetupPr:
             ctx.app.status = AppStatus.ACTIVE  # load-bearing for direct apply() callers
             ctx.app.setup_pr_url = None
             return "already merged"
-        try:
-            gh.merge_pr(repo, url)
-        except GitHubError as exc:
-            if not merge_refused(exc):
-                # The call failed, not the merge: a 5xx, a dead network. The
-                # step fails and the next provision tries again (#144).
-                raise
-            # GitHub refused THIS merge: a branch rule on the repo wants a
-            # review or a check, or the head moved. That is a person's merge
-            # now, not a failed provision: the PR stays open and the app waits
-            # in awaiting_pr, the state every caller already knows how to wait
-            # on; a sync or the next run picks the merge up. Any repo can carry
-            # such a rule (a deploy repo in a public org did, 2026-11-27), so
-            # this no longer depends on handed_over.
-            log.warning("%s: GitHub refused the merge of %s (%s); left open for a person",
-                        ctx.app.name, url, exc)
-            ctx.app.status = AppStatus.AWAITING_PR  # for direct apply() callers; provision_app recomputes
-            return f"left open: GitHub refused the merge of {url}"
+        for attempt in range(1, _MERGE_ATTEMPTS + 1):
+            # open_setup_pr just pushed (or force-pushed) the branch, and
+            # GitHub computes mergeability in a background job after any head
+            # or base change. Merging before it has run gets 405 "not
+            # mergeable" for a PR that is clean a second later (#164: four
+            # provisions in a row lost that race). Wait for the answer first.
+            _wait_mergeable(gh, repo, url)
+            try:
+                gh.merge_pr(repo, url)
+                break
+            except GitHubError as exc:
+                if not merge_refused(exc):
+                    # The call failed, not the merge: a 5xx, a dead network. The
+                    # step fails and the next provision tries again (#144).
+                    raise
+                if attempt < _MERGE_ATTEMPTS and merge_base_moved(exc):
+                    # "Base branch was modified. Review and try the merge
+                    # again.": a commit landed on the base between the check
+                    # and the merge (a room pushing an avatar 52 s after its
+                    # initial commit, 2026-12-01). The PR is still the PR;
+                    # GitHub wants the merge asked for again once its check
+                    # has run on the new base.
+                    log.info("%s: the base of %s moved under the merge; trying again",
+                             ctx.app.name, url)
+                    continue
+                if (attempt < _MERGE_ATTEMPTS and merge_not_mergeable(exc)
+                        and gh.pr_mergeable(repo, url) is None):
+                    # Still "not mergeable" with the check still unrun: the
+                    # race again, not a refusal. The same words with a known
+                    # state (a conflict, a rule) fall through to the person.
+                    log.info("%s: GitHub has not judged %s yet; trying again",
+                             ctx.app.name, url)
+                    continue
+                # GitHub refused THIS merge: a branch rule on the repo wants a
+                # review or a check, or the head conflicts. That is a person's
+                # merge now, not a failed provision: the PR stays open and the
+                # app waits in awaiting_pr, the state every caller already knows
+                # how to wait on; a sync or the next run picks the merge up. Any
+                # repo can carry such a rule (a deploy repo in a public org did,
+                # 2026-11-27), so this does not depend on handed_over.
+                log.warning("%s: GitHub refused the merge of %s (%s); left open for a person",
+                            ctx.app.name, url, exc)
+                ctx.app.status = AppStatus.AWAITING_PR  # for direct apply() callers; provision_app recomputes
+                return f"left open: GitHub refused the merge of {url}"
         # Load-bearing for direct apply() callers; provision_app's recompute
         # derives the same status from the cleared setup_pr_url below.
         ctx.app.status = AppStatus.ACTIVE
