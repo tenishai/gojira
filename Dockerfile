@@ -30,9 +30,11 @@ RUN apt-get update && apt-get upgrade -y \
 WORKDIR /app
 COPY pyproject.toml uv.lock README.md LICENSE ./
 COPY gojira ./gojira
-# Exactly the locked set, into /app/.venv, on the image's own interpreter.
+# Exactly the locked set, into /app/.venv, on the image's own interpreter. The
+# postgres extra rides along so one image serves both databases: which one is
+# a setting (database.url), not a rebuild.
 ENV UV_PYTHON_PREFERENCE=only-system UV_NO_CACHE=1 PATH="/app/.venv/bin:$PATH"
-RUN uv sync --locked --no-dev --no-editable
+RUN uv sync --locked --no-dev --no-editable --extra postgres
 
 # Non-root. /home/gojira holds the kubeconfig gcloud writes at runtime.
 RUN useradd --create-home --uid 10001 gojira && chown -R gojira:gojira /app
