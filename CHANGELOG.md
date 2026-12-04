@@ -8,7 +8,7 @@ All notable changes to Gojira are documented here. The format loosely follows
 
 ### Added
 
-- **A release tag publishes the package to PyPI.** A new `.github/workflows/pypi.yml` runs on a pushed `vX.Y.Z` tag: it checks the tag against `pyproject.toml`, builds the sdist and wheel with `SOURCE_DATE_EPOCH` at the commit time, runs `twine check --strict`, and publishes them to `tenish-gojira` by Trusted Publishing. Before this, a version reached PyPI only when someone uploaded it by hand.
+- **A release tag publishes the package to PyPI.** A new `.github/workflows/pypi.yml` runs on a pushed `vX.Y.Z` tag: it checks the tag against `pyproject.toml` and that it is on main, builds the sdist and wheel with `SOURCE_DATE_EPOCH` at the commit time and runs `twine check --strict` in a `build` job with no upload token, and a `pypi` job that only downloads those files publishes them to `tenish-gojira` by Trusted Publishing. Before this, a version reached PyPI only when someone uploaded it by hand.
 
 ## [v1.4.0] - 2026-12-02
 
