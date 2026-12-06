@@ -745,3 +745,54 @@ def test_the_delete_comes_before_the_rollout_is_awaited():
     judged, or it scales them back up while the deploy waits."""
     ci = render(make_spec(app="clips-worker", workload_class="worker"))[".github/workflows/gojira-ci.yaml"]
     assert ci.index(_delete_line("clips-worker")) < ci.index("rollout status deployment/clips-worker")
+# --- issue #173: a web pod pauses before it stops ------------------------------
+
+
+def _stop_shape(deployment: str) -> tuple[int | None, int | None]:
+    doc = yaml.safe_load(deployment)
+    pod = doc["spec"]["template"]["spec"]
+    container = pod["containers"][0]
+    pause = container.get("lifecycle", {}).get("preStop", {}).get("sleep", {}).get("seconds")
+    return pause, pod.get("terminationGracePeriodSeconds")
+
+
+def test_web_pauses_ten_seconds_before_its_stop_signal_and_keeps_its_grace():
+    """A load balancer that sends to pods directly keeps sending for a moment
+    after a pod is told to stop; without a pause a roll fails those requests,
+    and `web` promises a roll with the app up. The grace grows by the pause so
+    the app still has its 30 s to finish after the signal."""
+    assert _stop_shape(render(make_spec())["k8s/base/deployment.yaml"]) == (10, 40)
+    assert _stop_shape(render(make_spec(workload_class="heavy"))["k8s/base/deployment.yaml"]) == (10, 40)
+
+
+def test_classes_that_do_not_roll_behind_a_balancer_render_no_pause():
+    for cls in ("worker", "gateway", "agent", "gpu"):
+        deployment = render(make_spec(workload_class=cls))["k8s/base/deployment.yaml"]
+        assert _stop_shape(deployment) == (None, None), cls
+        assert "lifecycle" not in deployment and "terminationGracePeriodSeconds" not in deployment
+
+
+def test_the_contract_names_its_own_pause_and_zero_switches_it_off():
+    assert _stop_shape(render(make_spec(stop_pause_seconds=25))["k8s/base/deployment.yaml"]) == (25, 55)
+    assert _stop_shape(render(make_spec(stop_pause_seconds=0))["k8s/base/deployment.yaml"]) == (None, None)
+    # a class with no pause gains one when the contract asks
+    worker = render(make_spec(workload_class="worker", stop_pause_seconds=5))["k8s/base/deployment.yaml"]
+    assert _stop_shape(worker) == (5, 35)
+
+
+def test_stop_pause_round_trips_through_the_regenerated_contract():
+    """Regeneration must not lose it, and 0 is a say, not an absence."""
+    for value in (25, 0):
+        rendered = render(make_spec(stop_pause_seconds=value))["gojira.yaml"]
+        assert f"stop_pause_seconds: {value}" in rendered
+        assert read_app_needs(rendered)["stop_pause_seconds"] == value
+    assert "stop_pause_seconds" not in render(make_spec())["gojira.yaml"]
+
+
+def test_stop_pause_outside_zero_to_three_hundred_or_not_a_number_is_not_a_pause():
+    for bad in ("-1", "301", "true", "false", '"10"', "null", "2.5"):
+        assert "stop_pause_seconds" not in read_app_needs(f"app: a\nstop_pause_seconds: {bad}\n"), bad
+    assert read_app_needs("app: a\nstop_pause_seconds: 300\n")["stop_pause_seconds"] == 300
+    for bad in (-1, 301):
+        with pytest.raises(ValueError, match="stop_pause_seconds"):
+            make_spec(stop_pause_seconds=bad)

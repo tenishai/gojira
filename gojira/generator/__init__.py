@@ -29,6 +29,10 @@ from gojira.opinions import WORKLOAD_CLASSES, WorkloadClass, load_sizing
 log = logging.getLogger(__name__)
 
 APP_PORT = 8080
+# The longest a pod may keep answering before its stop signal (issue #173).
+STOP_PAUSE_MAX = 300
+# Kubernetes' own default grace period, which the stop pause is added to.
+DEFAULT_GRACE_SECONDS = 30
 ARCHES = ("amd64", "arm64")
 # The kustomize the generated workflow fetches onto a runner that has none
 # (GitHub's hosted runners carry their own). Version and the sha256 of each
@@ -306,6 +310,13 @@ def read_app_needs(gojira_yaml_text: str) -> dict:
     timeout = doc.get("health_timeout_seconds")
     if isinstance(timeout, int) and not isinstance(timeout, bool) and 1 <= timeout <= 60:
         needs["health_timeout_seconds"] = timeout
+    # Seconds the pod keeps answering before the stop signal reaches the app
+    # (`stop_pause_seconds:`). The web and heavy classes pause 10 by opinion;
+    # an app behind a slower balancer says more, one with no balancer in front
+    # says 0. Not a bool, and 0-300: five minutes is a pod that will not stop.
+    pause = doc.get("stop_pause_seconds")
+    if isinstance(pause, int) and not isinstance(pause, bool) and 0 <= pause <= STOP_PAUSE_MAX:
+        needs["stop_pause_seconds"] = pause
     raw_admin = doc.get("admin_port")
     # bool is an int in Python, so `admin_port: true` would render
     # `containerPort: True` and break every apply until hand-fixed; and an
@@ -654,6 +665,10 @@ class GeneratorSpec(BaseModel):
     # Seconds a probe waits for the app (`health_timeout_seconds:` in gojira.yaml);
     # None = the class opinion, and Kubernetes' 1 s where the class sets none.
     health_timeout_seconds: int | None = None
+    # Seconds the pod keeps answering after it is told to stop (`stop_pause_seconds:`);
+    # None = the class opinion (web and heavy: 10, the rest none); 0 = no pause.
+    # Rendered as a preStop sleep, with the grace period raised by the same amount.
+    stop_pause_seconds: int | None = None
     # The CPU architecture the image is built for and the pod is scheduled
     # on. None: the contract did not say, so the platform's default applies
     # (defaults.arch; amd64 when the operator set none) — a platform fact
@@ -698,6 +713,10 @@ class GeneratorSpec(BaseModel):
         if self.health_timeout_seconds is not None and not (1 <= self.health_timeout_seconds <= 60):
             raise ValueError(
                 f"health_timeout_seconds must be 1-60, got {self.health_timeout_seconds!r}"
+            )
+        if self.stop_pause_seconds is not None and not (0 <= self.stop_pause_seconds <= STOP_PAUSE_MAX):
+            raise ValueError(
+                f"stop_pause_seconds must be 0-{STOP_PAUSE_MAX}, got {self.stop_pause_seconds!r}"
             )
         if self.admin_port == self.port:
             raise ValueError("admin_port must differ from the app port")
@@ -1157,6 +1176,12 @@ def render(spec: GeneratorSpec) -> dict[str, str]:
         if spec.health_timeout_seconds is not None:
             update["timeout_seconds"] = spec.health_timeout_seconds
         probes[name] = p.model_copy(update=update) if update else p
+    # The pause before the stop signal: the contract's where it says one (0 is
+    # a say), the class's otherwise. The grace period grows by the same amount
+    # so the app keeps the 30 seconds it had to finish after the signal.
+    stop_pause = (
+        spec.stop_pause_seconds if spec.stop_pause_seconds is not None else cls.stop_pause_seconds
+    )
     ctx = {
         "spec": spec,
         "cls": cls,
@@ -1168,6 +1193,8 @@ def render(spec: GeneratorSpec) -> dict[str, str]:
         "kustomize": KUSTOMIZE,
         "pyyaml": PYYAML,
         "retired": retired_objects(spec, cls),
+        "stop_pause": stop_pause,
+        "grace": DEFAULT_GRACE_SECONDS + stop_pause,
     }
 
     files: dict[str, str] = {}

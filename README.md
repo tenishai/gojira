@@ -79,12 +79,12 @@ the next CI run deploys the new size.
 
 | Class | Requests | Limits | HPA | Probes |
 |---|---|---|---|---|
-| `web` | 250m / 256Mi | 500m / 512Mi | 70% CPU, 2–10 | readiness + liveness HTTP `/health` |
+| `web` | 250m / 256Mi | 500m / 512Mi | 70% CPU, 2–10 | readiness + liveness HTTP `/health`, 10 s stop pause |
 | `worker` | 500m / 512Mi | 1 / 1Gi | — | liveness TCP |
 | `agent` | 250m / 512Mi | 1 / 1Gi | — (Recreate, single consumer) | readiness + liveness HTTP `/healthz`, 3s deadline |
 | `gateway` | 250m / 256Mi | 500m / 512Mi | — (Recreate, single replica) | readiness + liveness HTTP `/healthz`, 3s deadline |
 | `cron` | 250m / 256Mi | 1 / 1Gi | — | — |
-| `heavy` | 1 / 1Gi | 2 / 2Gi | 70% CPU, 2–6 | readiness + liveness |
+| `heavy` | 1 / 1Gi | 2 / 2Gi | 70% CPU, 2–6 | readiness + liveness, 10 s stop pause |
 | `gpu` | 1 / 4Gi + 1 GPU | 2 / 8Gi + 1 GPU | — | liveness |
 
 Burstable QoS by default (requests < limits): Guaranteed QoS at low
