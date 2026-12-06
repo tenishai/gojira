@@ -6,9 +6,34 @@ All notable changes to Gojira are documented here. The format loosely follows
 
 ## [Unreleased]
 
+### Upgrading
+
+- Nothing changes for an install on SQLite: with no `gojira-database` Secret the
+  pod reads the same file on `/data` as before.
+
 ### Added
 
 - **A release tag publishes the package to PyPI.** A new `.github/workflows/pypi.yml` runs on a pushed `vX.Y.Z` tag: it checks the tag against `pyproject.toml` and that it is on main, builds the sdist and wheel with `SOURCE_DATE_EPOCH` at the commit time and runs `twine check --strict` in a `build` job with no upload token, and a `pypi` job that only downloads those files publishes them to `tenish-gojira` by Trusted Publishing. Before this, a version reached PyPI only when someone uploaded it by hand.
+- **Postgres without a rebuild.** The image now carries the Postgres driver, and
+  the deployed config reads its database from an optional Secret
+  (`gojira-database`, key `url`). No Secret, SQLite, as before.
+- **`python -m gojira.copy_db`** moves an install that already has data from its
+  SQLite file to Postgres: it reads the file, writes the target in one
+  transaction, reads it back and compares row for row, and keeps nothing if the
+  two differ. `--check` reads the file alone and counts what Postgres would
+  refuse that SQLite never did (a NUL byte in text, a value longer than its
+  column, a row pointing at a row that is gone). `deploy/move-to-postgres/` holds
+  the one-off Job; [docs/install.md](docs/install.md), "Running on Postgres".
+
+### Fixed
+
+- **Removing an app that has a sizing recommendation failed on Postgres.** The
+  usage profiles went before the recommendations that point at them, which
+  Postgres refuses and SQLite let through. Recommendations go first now.
+- **Times shifted on a Postgres server whose zone is not UTC.** Every timestamp
+  is stored as UTC with no zone, and a session in another zone moved each one on
+  the way in (14:00 read back as 09:00 on a server five hours behind). Gojira
+  pins its own sessions to UTC.
 
 ## [v1.4.0] - 2026-12-02
 

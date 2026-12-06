@@ -12,7 +12,7 @@ back to git as a PR), and ingests usage evidence to open rightsizing PRs.
 STATE: main, v1.4.0, working and actively dogfooded; under active development
 (a teammate has work in progress in this worktree's sibling checkout).
 STACK: Python >=3.11 (PyPI name `tenish-gojira`, import name `gojira`), FastAPI + Jinja2/htmx web UI, SQLAlchemy (SQLite
-default, Postgres via `[postgres]` extra + `DATABASE_URL`), PyYAML, GitHub App
+default, Postgres by `database.url`; the image carries both drivers, `python -m gojira.copy_db` moves an install across), PyYAML, GitHub App
 auth (PyJWT RS256), `gcloud`/`kubectl` shelled out to (no GCP/K8s SDKs),
 prometheus-client, OTel tracing (env-gated). `pip install -e .`; Docker
 (`make` builds `--platform linux/amd64`; an app's own arch comes from `defaults.arch` or its contract's `arch:`); Terraform for the sandbox

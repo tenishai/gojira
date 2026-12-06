@@ -1,8 +1,9 @@
-"""Database engine and session factory. SQLite by default, Postgres via DATABASE_URL."""
+"""Database engine and session factory. SQLite by default, Postgres by database.url."""
 
 import logging
 
 from sqlalchemy import create_engine, inspect, text
+from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session, sessionmaker
 
 from gojira.config import Config
@@ -17,6 +18,14 @@ def make_engine(config: Config):
     if url.startswith("sqlite"):
         # FastAPI handlers may touch the session from different threads
         kwargs["connect_args"] = {"check_same_thread": False}
+    elif url.startswith("postgresql"):
+        # Every timestamp column holds UTC with no zone. A session in another
+        # zone would shift each one on the way in, so the session is pinned,
+        # keeping whatever options the URL already carries.
+        options = make_url(url).query.get("options", "")
+        kwargs["connect_args"] = {"options": f"{options} -c timezone=UTC".strip()}
+        # A managed database closes idle connections; find out before a request does.
+        kwargs["pool_pre_ping"] = True
     log.debug("creating engine for %s", url.split("://")[0])
     return create_engine(url, **kwargs)
 

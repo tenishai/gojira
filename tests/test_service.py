@@ -4,7 +4,7 @@ import logging
 
 import pytest
 from fakes import FakeGCPClient, FakeGitHubClient, FakeKubectlClient, KubectlFactory
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, text
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -674,3 +674,37 @@ def test_delete_app_removes_the_cluster_role_bindings_it_made(session):
     k = kube.by_cluster["dev"]
     assert "gojira-kobo-kobo-room" not in k.cluster_role_bindings
     assert "kobo-room" in k.cluster_roles  # the operator's, untouched
+
+
+def test_delete_app_with_a_recommendation_based_on_a_profile(session):
+    """A recommendation points at the usage profile it was drawn from. The
+    profile cannot go first: a database that enforces the reference (Postgres
+    does, SQLite by default does not) refuses the delete and the app stays."""
+    from datetime import datetime
+
+    from gojira.models import RecommendationKind, SizingRecommendation, UsageProfileRow
+
+    clusters = _three_clusters(session)
+    app = service.connect_app(
+        session, name="clips-api", repo_full_name="acme/clips-api", workload_class="web",
+        env_map={"dev": (clusters["dev"].id, "clips")},
+    )
+    if session.get_bind().dialect.name == "sqlite":
+        session.execute(text("PRAGMA foreign_keys=ON"))
+    profile = UsageProfileRow(
+        app_id=app.id, environment="dev", window_days=14, samples=20160,
+        cpu_json="{}", memory_json="{}", reported_by="agent@dev",
+        reported_at=datetime(2026, 11, 3, 14, 5, 9),
+    )
+    session.add(profile)
+    session.flush()
+    session.add(SizingRecommendation(
+        app_id=app.id, environment="dev", kind=RecommendationKind.OVERRIDE,
+        current_json="{}", proposed_json="{}", justification="cpu: p95 760m over 14d",
+        based_on_profile_id=profile.id,
+    ))
+    session.commit()
+
+    service.delete_app(session, app.id, KubectlFactory(), FakeGCPClient(), delete_namespaces=False)
+
+    assert service.app_by_repo(session, "acme/clips-api") is None
