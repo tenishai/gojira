@@ -89,8 +89,10 @@ gcloud services enable cloudbuild.googleapis.com --project "$PROJECT" --quiet
 # 2026-11-13). ":dev" stays as a floating alias of the latest build for
 # anything that reads it. Releases are cut with `make release VERSION=vX.Y.Z`
 # (scripts/release.sh); tags are fetched here so a clone that predates them
-# still names its build after one. Untracked files do not make a tree dirty:
-# gojira.env and the operator's notes live beside the checkout.
+# still names its build after one, and so the package inside the image, which
+# reads its version from the same tags at build time (issue #169), agrees with
+# the image's name. Untracked files do not make a tree dirty: gojira.env and
+# the operator's notes live beside the checkout.
 git -C "$REPO_ROOT" fetch --quiet --tags origin 2>/dev/null || true
 IMAGE_TAG="$(git -C "$REPO_ROOT" describe --tags --always --abbrev=12 --dirty="-dirty-$(date -u +%H%M%S)" 2>/dev/null \
   || date -u +%Y%m%d%H%M%S)"

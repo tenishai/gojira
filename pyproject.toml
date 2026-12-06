@@ -1,6 +1,6 @@
 [project]
 name = "tenish-gojira"
-version = "1.4.0"
+dynamic = ["version"]
 description = "Opinionated GKE deploy platform. It tramples your hand-rolled YAML."
 readme = "README.md"
 license = "MIT"
@@ -33,8 +33,13 @@ postgres = [
 ]
 
 [build-system]
-requires = ["setuptools>=77"]
+requires = ["setuptools>=77", "setuptools-scm>=8"]
 build-backend = "setuptools.build_meta"
+
+# The version is the nearest v* tag, read from git at build time (issue #169):
+# a release is a tag and nothing on main names a number. At the tag the
+# package is X.Y.Z; past it, X.Y.(Z+1).devN+g<commit>, like `git describe`.
+[tool.setuptools_scm]
 
 [tool.setuptools.packages.find]
 include = ["gojira*"]

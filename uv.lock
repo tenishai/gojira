@@ -1402,7 +1402,6 @@ wheels = [
 
 [[package]]
 name = "tenish-gojira"
-version = "1.4.0"
 source = { editable = "." }
 dependencies = [
     { name = "fastapi" },

@@ -33,3 +33,18 @@ def test_without_an_install_version_the_package_version_stands_in(tmp_path):
     client = _client(tmp_path, Config())
     assert client.get("/healthz").json()["version"] == __version__
     assert f"Gojira {__version__}" in client.get("/clusters").text
+
+
+def test_the_package_version_is_the_tag_not_a_line_on_main():
+    """Issue #169: nothing on main names the version. pyproject.toml declares it
+    dynamic and setuptools-scm reads the nearest v* tag at build time, so a
+    release is a tag and no pull request; __version__ is what got installed."""
+    import tomllib
+    from pathlib import Path
+
+    pyproject = tomllib.loads((Path(__file__).resolve().parents[1] / "pyproject.toml").read_text())
+    assert pyproject["project"]["dynamic"] == ["version"]
+    assert "version" not in pyproject["project"]
+    assert "setuptools_scm" in pyproject["tool"]
+    assert any(r.startswith("setuptools-scm") for r in pyproject["build-system"]["requires"])
+    assert __version__ and not __version__.startswith("0.0.0+uninstalled")

@@ -32,6 +32,20 @@ All notable changes to Gojira are documented here. The format loosely follows
   column, a row pointing at a row that is gone). `deploy/move-to-postgres/` holds
   the one-off Job; [docs/install.md](docs/install.md), "Running on Postgres".
 
+### Changed
+
+- **A release is a tag, not a pull request.** The version comes from the nearest
+  `v*` tag at build time (`pyproject.toml` declares it dynamic; setuptools-scm
+  reads git), so nothing on `main` names a number and `make release
+  VERSION=vX.Y.Z` is one run: it refuses a commit without a green CI run, then
+  tags, pushes the tag and publishes the GitHub release. `pypi.yml` takes the
+  version from the tag and checks the built wheel is named exactly that. The
+  image is built in its own stage from a context that keeps `.git`, so the
+  package inside reports the same version the image is named after;
+  `__version__` is read from the installed metadata. CHANGELOG's `[Unreleased]`
+  move no longer gates a release: the script warns when the heading is missing
+  (#169).
+
 ### Fixed
 
 - **Removing an app that has a sizing recommendation failed on Postgres.** The

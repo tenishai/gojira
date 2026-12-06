@@ -3,7 +3,7 @@
 # kubectl (with the GKE auth plugin), so the image carries all three. REST to
 # GitHub is httpx; no `gh` needed when running the GitHub App backend.
 
-FROM python:3.12-slim@sha256:a0f57064cbdcd6285fa45f51237ab0b35ea8ebaed06a1f5973e89e19dfb86704
+FROM python:3.12-slim@sha256:a0f57064cbdcd6285fa45f51237ab0b35ea8ebaed06a1f5973e89e19dfb86704 AS base
 COPY --from=ghcr.io/astral-sh/uv:0.12.0@sha256:606e70c71c852d03f611b1e56a195d08648507018a7057fab82c4974c4eae105 /uv /bin/uv
 
 ENV PYTHONUNBUFFERED=1 \
@@ -27,14 +27,34 @@ RUN apt-get update && apt-get upgrade -y \
         google-cloud-cli kubectl google-cloud-cli-gke-gcloud-auth-plugin \
     && apt-get clean && rm -rf /var/lib/apt/lists/*
 
+# The package is built in its own stage so the repository's .git, which the
+# version comes from, never reaches the image: setuptools-scm reads the nearest
+# v* tag at build time (issue #169), the same tag scripts/bootstrap.sh names the
+# image after. A build context without .git (or without the tags fetched) builds
+# a version that is wrong, not a build that fails: .dockerignore and
+# .gcloudignore keep .git in, bootstrap fetches the tags first, and the
+# check after the sync refuses a version no tag reached. Build from a clone:
+# a git worktree's .git is a one-line file pointing outside the context.
+# A dirty checkout builds a version with a dirty marker, as bootstrap names it.
+FROM base AS build
 WORKDIR /app
-COPY pyproject.toml uv.lock README.md LICENSE ./
-COPY gojira ./gojira
+# The whole tracked tree, not a hand-picked part of it: a tracked file missing
+# from the context is a deleted file to git, the tree reads as dirty, and the
+# version gains a dirty marker (at a tag, 1.5.0 would become 1.5.1.dev0).
+# .dockerignore lists only untracked things. Nothing of this reaches the image
+# but /app/.venv.
+COPY . .
 # Exactly the locked set, into /app/.venv, on the image's own interpreter. The
 # postgres extra rides along so one image serves both databases: which one is
-# a setting (database.url), not a rebuild.
-ENV UV_PYTHON_PREFERENCE=only-system UV_NO_CACHE=1 PATH="/app/.venv/bin:$PATH"
-RUN uv sync --locked --no-dev --no-editable --extra postgres
+# a Secret on the deployed Gojira, not a build.
+ENV UV_PYTHON_PREFERENCE=only-system UV_NO_CACHE=1
+RUN uv sync --locked --no-dev --no-editable --extra postgres \
+    && /app/.venv/bin/python -c 'from importlib.metadata import version; v = version("tenish-gojira"); print("tenish-gojira", v); assert not v.startswith("0.0"), "no v* tag reached the build"'
+
+FROM base
+WORKDIR /app
+COPY --from=build /app/.venv /app/.venv
+ENV PATH="/app/.venv/bin:$PATH"
 
 # Non-root. /home/gojira holds the kubeconfig gcloud writes at runtime.
 RUN useradd --create-home --uid 10001 gojira && chown -R gojira:gojira /app
