@@ -121,5 +121,5 @@ jobs:
           use_dns_based_endpoint: true  # see gojira-ci.yaml (finding #14)
 {% endif %}
 
-{{ d.deploy_step(env.name, env.namespace, spec.app, '$GITHUB_REF_NAME', is_cron, spec.ksa_name if spec.identity else '') }}
+{{ d.deploy_step(env.name, env.namespace, spec.app, '$GITHUB_REF_NAME', is_cron, spec.ksa_name if spec.identity else '', retired) }}
 {% endfor %}

@@ -34,6 +34,17 @@ All notable changes to Gojira are documented here. The format loosely follows
   is stored as UTC with no zone, and a session in another zone moved each one on
   the way in (14:00 read back as 09:00 on a server five hours behind). Gojira
   pins its own sessions to UTC.
+- **A class change away from `web` left its autoscaler behind.** `hpa.yaml` and
+  `pdb.yaml` from an earlier render were carried into the regenerated
+  kustomization as if the app's author had written them, so the overlay kept
+  building a HorizontalPodAutoscaler with the old floor against a Deployment
+  the new class holds at one pod (on a single-writer volume: a second pod that
+  cannot mount it). A file under `k8s/base` with Gojira's header that the
+  render no longer produces is now removed and listed in the setup PR, and the
+  generated deploy step of a class without an autoscaler deletes
+  `horizontalpodautoscaler/<app>` and `poddisruptionbudget/<app>` from the
+  cluster (`--ignore-not-found`), since `kubectl apply -k` removes nothing on
+  its own (#172).
 
 ## [v1.4.0] - 2026-12-02
 

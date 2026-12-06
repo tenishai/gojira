@@ -1167,6 +1167,7 @@ def render(spec: GeneratorSpec) -> dict[str, str]:
         "has_service": _has_service(cls),
         "kustomize": KUSTOMIZE,
         "pyyaml": PYYAML,
+        "retired": retired_objects(spec, cls),
     }
 
     files: dict[str, str] = {}
@@ -1208,6 +1209,23 @@ def render(spec: GeneratorSpec) -> dict[str, str]:
 
     log.debug("rendered %d artifacts for %s (%s)", len(files), spec.app, spec.workload_class)
     return files
+
+
+def retired_objects(spec: GeneratorSpec, cls: WorkloadClass) -> list[str]:
+    """Objects Gojira renders for some class and not for this one, as
+    `kind/name` for `kubectl delete` (issue #172).
+
+    The generated deploy is `kubectl apply -k` with no prune, so a file that
+    leaves the render leaves the cluster only if something deletes its object.
+    An app that moves off an autoscaled class would otherwise keep its old
+    HorizontalPodAutoscaler, scaling a Deployment the new class means to hold
+    at one pod (on a single-writer volume: a second pod that cannot mount it).
+    The deploy step deletes these with `--ignore-not-found`, so a class that
+    never had them pays one no-op per deploy. A cron app renders none of this.
+    """
+    if cls.hpa or spec.workload_class == "cron":
+        return []
+    return [f"horizontalpodautoscaler/{spec.app}", f"poddisruptionbudget/{spec.app}"]
 
 
 def _has_service(cls: WorkloadClass) -> bool:

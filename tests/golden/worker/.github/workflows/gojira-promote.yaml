@@ -196,6 +196,12 @@ jobs:
             sleep 30
           done
           [ "$ok" = true ] || { echo "deploy failed after retries"; exit 1; }
+          # Objects an autoscaled class owns and this class does not (issue
+          # #172). apply -k never removes what a render stopped listing, so an
+          # app that left the `web` class would keep its old autoscaler, which
+          # would scale a Deployment this class holds at one pod. Deleted here,
+          # before the rollout is awaited; nothing to delete is fine.
+          kubectl -n clips delete horizontalpodautoscaler/clips-worker poddisruptionbudget/clips-worker --ignore-not-found
           kubectl -n clips rollout status deployment/clips-worker --timeout=600s
 
           # Phase 2 — reconcile the GMP Rules CR now the operator's webhook is up.
@@ -403,6 +409,12 @@ jobs:
             sleep 30
           done
           [ "$ok" = true ] || { echo "deploy failed after retries"; exit 1; }
+          # Objects an autoscaled class owns and this class does not (issue
+          # #172). apply -k never removes what a render stopped listing, so an
+          # app that left the `web` class would keep its old autoscaler, which
+          # would scale a Deployment this class holds at one pod. Deleted here,
+          # before the rollout is awaited; nothing to delete is fine.
+          kubectl -n clips delete horizontalpodautoscaler/clips-worker poddisruptionbudget/clips-worker --ignore-not-found
           kubectl -n clips rollout status deployment/clips-worker --timeout=600s
 
           # Phase 2 — reconcile the GMP Rules CR now the operator's webhook is up.

@@ -712,3 +712,36 @@ def test_health_timeout_outside_one_to_sixty_or_not_a_number_is_not_a_deadline()
     for bad in (0, 61):
         with pytest.raises(ValueError, match="health_timeout_seconds"):
             make_spec(health_timeout_seconds=bad)
+
+
+# --- issue #172: a class without an autoscaler removes the one an earlier class left
+
+
+def _delete_line(app, namespace="clips"):
+    return (
+        f"kubectl -n {namespace} delete horizontalpodautoscaler/{app} "
+        f"poddisruptionbudget/{app} --ignore-not-found"
+    )
+
+
+def test_a_class_without_an_autoscaler_deletes_the_one_an_earlier_class_left():
+    """`kubectl apply -k` removes nothing, so an app that leaves `web` would keep
+    its autoscaler, scaling a Deployment the new class holds at one pod. The
+    deploy step deletes the two objects by name; nothing there is a no-op."""
+    files = render(make_spec(app="clips-worker", workload_class="worker", multiproject=True))
+    for wf in ("gojira-ci.yaml", "gojira-promote.yaml"):
+        assert _delete_line("clips-worker") in files[f".github/workflows/{wf}"], wf
+
+
+def test_an_autoscaled_class_and_a_cron_delete_nothing():
+    web = render(make_spec())
+    assert "poddisruptionbudget/" not in web[".github/workflows/gojira-ci.yaml"]
+    cron = render(make_spec(app="clips-sweeper", workload_class="cron", schedule="0 3 * * *"))
+    assert "poddisruptionbudget/" not in cron[".github/workflows/gojira-ci.yaml"]
+
+
+def test_the_delete_comes_before_the_rollout_is_awaited():
+    """The old autoscaler must be gone before the new Deployment's replicas are
+    judged, or it scales them back up while the deploy waits."""
+    ci = render(make_spec(app="clips-worker", workload_class="worker"))[".github/workflows/gojira-ci.yaml"]
+    assert ci.index(_delete_line("clips-worker")) < ci.index("rollout status deployment/clips-worker")
