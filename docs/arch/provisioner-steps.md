@@ -1,7 +1,7 @@
 ---
 card: arch-card:gojira-provisioner-steps
-updated: 2026-12-02
-anchor: gojira/steps.py sha=591fafc6d55dbe1f512833e4b18217bacf812653
+updated: 2026-12-06
+anchor: gojira/steps.py sha=f793d7bac94072ebd3d5a2059cf6048b793a7a7d
 ---
 # provisioner-steps — the idempotent scoped step engine (Deploy loop)
 
@@ -65,6 +65,7 @@ CHANGE 2026-11-15: a seed's needs are typed (`SeedNeeds`, strict: a wrong shape 
 CHANGE 2026-11-16: `App.handed_over` (set by the caller, with `auto_merge_setup_pr`): `MergeSetupPr` merges an adopted repo's setup PR, `ConnectIn` accepts a seed with auto-merge, the PR body says nobody is asked to review, and a refused merge waits in `awaiting_pr`. Without it nothing changes (finding #22 stands).
 CHANGE 2026-11-17: `label_namespaces` (per-app, after `bind_cluster_roles`, `rechecks = True`) sets the contract's `namespace_labels:` on the app's namespace in every environment via `KubectlClient.label_namespace` (`kubectl label --overwrite`); `ensure_namespace` still creates the namespace with the install's labels only, since it runs before the contract is read. A key the install sets itself is refused with ValueError.
 CHANGE 2026-12-02: `MergeSetupPr` waits for GitHub's mergeability check (`_wait_mergeable`, polling `GitHubClient.pr_mergeable` up to `_MERGEABLE_WAIT_SECONDS`) before each merge, and tries the merge up to `_MERGE_ATTEMPTS` times when GitHub answers "Base branch was modified" or "not mergeable" while `pr_mergeable` is still None (#164); every other refusal still goes to a person as the 2026-11-27 line says.
+CHANGE 2026-12-06: `GenerateArtifacts` calls `retire_generated_base` before `preserve_resources`: a `k8s/base` file with Gojira's header that this render does not produce (a class change) is unlinked and listed on `ProvisionContext.retired_generated`; `_retired_summary` puts it in the setup PR body with the objects the deploy will delete (`retired_objects` in the generator renders `kubectl delete hpa/pdb --ignore-not-found` into the deploy step of a class without an autoscaler) (#172).
 CHANGE 2026-11-27: `MergeSetupPr` leaves a merge GitHub refuses (405/409/422, or gh's sentence: a rule wants a review or a check) open for a person on any repo, the app in `awaiting_pr` with its `setup_pr_url`; a failed call (5xx, network) fails the step, handed-over or not (`github.merge_refused`, #144).
 CHANGE 2026-11-18: `Cluster.access` (dns | internal): `ensure_cluster_dns_access` skips a cluster registered as internal (`rechecks = True` so a change of mode is seen at the next provision), `EnvSpec.access` renders `use_internal_ip: true` instead of `use_dns_based_endpoint: true` in both workflows, and `GCPClient.get_gke_credentials` takes the mode (`--internal-ip` / `--dns-endpoint`). Default dns = every cluster registered before.
 CHANGE 2026-11-23: `set_repo_variables` owns `GOJIRA_CI_RUNNER` (was the plain `CI_RUNNER`) and now takes away what it no longer wants (issue #155): the runner variable when `ci.runner` is empty or the repo is public, and an old `CI_RUNNER` that still equals this install's runner. `GitHubClient` gained `delete_repo_variable` and `repo_is_public`; `build_spec` sets `GeneratorSpec.public_repo` from the latter (private when GitHub can't be asked), and the workflow templates render `runs-on: ubuntu-latest` outright for a public repo.

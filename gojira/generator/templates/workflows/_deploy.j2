@@ -107,7 +107,7 @@ ${{ '{{' }} vars.{{ env.var_prefix }}_{{ fact }} {{ '}}' }}
           fi
 {%- endmacro %}
 
-{% macro deploy_step(name, namespace, app, tag_expr, is_cron, ksa='') %}
+{% macro deploy_step(name, namespace, app, tag_expr, is_cron, ksa='', retired=[]) %}
       - name: Deploy to {{ name }}
         run: |
           cd k8s/overlays/{{ name }}
@@ -155,6 +155,14 @@ ${{ '{{' }} vars.{{ env.var_prefix }}_{{ fact }} {{ '}}' }}
             sleep 30
           done
           [ "$ok" = true ] || { echo "deploy failed after retries"; exit 1; }
+{% if retired %}
+          # Objects an autoscaled class owns and this class does not (issue
+          # #172). apply -k never removes what a render stopped listing, so an
+          # app that left the `web` class would keep its old autoscaler, which
+          # would scale a Deployment this class holds at one pod. Deleted here,
+          # before the rollout is awaited; nothing to delete is fine.
+          kubectl -n {{ namespace }} delete {{ retired | join(' ') }} --ignore-not-found
+{% endif %}
 {% if ksa %}
           # The pod's Google identity (gojira.yaml identity:). The email names
           # a project, so it comes from this environment's variable, not from

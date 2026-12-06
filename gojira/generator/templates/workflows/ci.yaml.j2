@@ -133,4 +133,4 @@ jobs:
           use_dns_based_endpoint: true
 {% endif %}
 
-{{ d.deploy_step(env.name, env.namespace, spec.app, '${GITHUB_SHA::12}', is_cron, spec.ksa_name if spec.identity else '') }}
+{{ d.deploy_step(env.name, env.namespace, spec.app, '${GITHUB_SHA::12}', is_cron, spec.ksa_name if spec.identity else '', retired) }}

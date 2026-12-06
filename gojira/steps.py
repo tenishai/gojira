@@ -36,6 +36,7 @@ from gojira.generator import (
     read_app_needs,
     read_overrides,
     render,
+    retired_objects,
     seed_needs,
 )
 from gojira.github import (
@@ -48,7 +49,7 @@ from gojira.github import (
 )
 from gojira.k8s import K8sError, KubectlClient, kustomize_build
 from gojira.models import App, AppStatus, Environment
-from gojira.opinions import WORKLOAD_CLASSES
+from gojira.opinions import WORKLOAD_CLASSES, load_sizing
 from gojira.provisioner import ProvisionContext, Step
 
 log = logging.getLogger(__name__)
@@ -483,6 +484,10 @@ class GenerateArtifacts:
         base_dir = ctx.workdir / "k8s" / "base"
         base_kust = base_dir / "kustomization.yaml"
         base_key = "k8s/base/kustomization.yaml"
+        # Before the existing kustomization is read: a file Gojira itself wrote
+        # that this render no longer produces is a leftover of an earlier class,
+        # not the author's (issue #172). Gone from disk, it is not preserved.
+        ctx.retired_generated = retire_generated_base(base_dir, files)
         if base_kust.exists() and base_key in files:
             files[base_key] = preserve_resources(
                 base_kust.read_text(),
@@ -640,6 +645,33 @@ def prune_stale_generated(workdir, files: dict[str, str]) -> list[str]:
             else:
                 kept.append(rel)
     return kept
+
+
+def retire_generated_base(base_dir, files: dict[str, str]) -> list[str]:
+    """Remove from `k8s/base` what Gojira generated on an earlier run and this
+    render does not produce (issue #172); return what went, repo-relative.
+
+    `preserve_resources` cannot tell a file the app's author wrote from one
+    Gojira rendered under an earlier class, so after a class change away from
+    `web` the old `hpa.yaml` and `pdb.yaml` stayed in the kustomization: an
+    autoscaler with the old floor, pointed at a Deployment the new class means
+    to hold at one pod. The header settles whose a file is, the same rule as
+    for overlays and workflows: Gojira's own header and not in this render is
+    Gojira's leftover. A file without the header is the author's and stays.
+    The generated deploy step deletes the autoscaler and budget objects in the
+    cluster; any other retired object stays there, and the setup PR says so.
+    """
+    if not base_dir.is_dir():
+        return []
+    retired: list[str] = []
+    for path in sorted(p for p in base_dir.iterdir() if p.is_file()):
+        rel = f"k8s/base/{path.name}"
+        if rel in files or not _gojira_wrote(path):
+            continue
+        path.unlink()
+        retired.append(rel)
+        log.info("retired %s: Gojira wrote it for an earlier class, this render has no such file", rel)
+    return retired
 
 
 def _gojira_wrote(path) -> bool:
@@ -830,6 +862,7 @@ class OpenSetupPr:
                 f"Environments: {envs}.\n\n"
                 + _identity_summary(ctx)
                 + _seed_summary(ctx)
+                + _retired_summary(ctx)
                 + _stale_summary(ctx)
                 + _merge_summary(ctx)
             ),
@@ -867,6 +900,31 @@ def _seed_summary(ctx: ProvisionContext) -> str:
     note = (_setup_seed(ctx.app).get("note") or "").strip()
     quoted = "\n".join(f"> {line}".rstrip() for line in note.splitlines())
     return "\n".join(lines) + "\n\n" + (quoted + "\n\n" if quoted else "")
+
+
+def _retired_summary(ctx: ProvisionContext) -> str:
+    """Files Gojira generated under an earlier class and removed now that the
+    class no longer renders them (issue #172), and what that means in the
+    cluster: the deploy deletes the autoscaler and the budget, nothing else."""
+    if not ctx.retired_generated:
+        return ""
+    objects = []
+    if ctx.spec is not None:
+        cls = load_sizing().classes[ctx.spec.workload_class]
+        objects = [f"`{o}`" for o in retired_objects(ctx.spec, cls)]
+    cluster = (
+        f"The deploy deletes {' and '.join(objects)} from the cluster on its next run; any"
+        if objects else "Any"
+    )
+    return (
+        f"Retired by the move to `{ctx.app.workload_class}` — Gojira wrote these for an "
+        "earlier class and this one has no such file, so they leave the build:\n"
+        + "".join(f"- `{f}`\n" for f in ctx.retired_generated)
+        + "\n"
+        + cluster
+        + " other object these files made stays in the cluster until someone deletes "
+        "it (`kubectl apply -k` removes nothing).\n\n"
+    )
 
 
 def _stale_summary(ctx: ProvisionContext) -> str:
