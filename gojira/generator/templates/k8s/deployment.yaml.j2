@@ -32,6 +32,12 @@ spec:
 {% if spec.ksa_name %}
       serviceAccountName: {{ spec.ksa_name }}
 {% endif %}
+{% if stop_pause %}
+      # The pod pauses {{ stop_pause }}s before its stop signal (lifecycle.preStop below):
+      # a load balancer that sends to pods directly keeps sending for a moment
+      # after the pod is told to stop. The app keeps its 30s to finish after that.
+      terminationGracePeriodSeconds: {{ grace }}
+{% endif %}
 {% if spec.data_mount %}
       securityContext:
         fsGroup: {{ spec.data_mount.fs_group }}
@@ -116,6 +122,12 @@ spec:
               ephemeral-storage: {{ ephemeral.limits }}
 {% if cls.limits.gpu %}
               nvidia.com/gpu: {{ cls.limits.gpu }}
+{% endif %}
+{% if stop_pause %}
+          lifecycle:
+            preStop:
+              sleep:
+                seconds: {{ stop_pause }}
 {% endif %}
 {% if "readiness" in probes %}
           readinessProbe:

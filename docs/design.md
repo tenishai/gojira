@@ -131,6 +131,7 @@ environments: [dev, qa, prod]
 port: 9000                       # optional; the class default is 8080
 health: /alive                   # optional; the class's http probe path otherwise
 health_timeout_seconds: 3        # optional; seconds a probe waits (1-60); the class's deadline otherwise
+stop_pause_seconds: 15           # optional; seconds the pod keeps answering before its stop signal (0-300); web and heavy pause 10, others none
 overrides:                       # optional; justification required
   requests: { cpu: "1", memory: "1Gi" }
   hpa: { min: 30, max: 500, cpu: 60, memory: 70 }   # any subset; classes with an HPA only
@@ -246,10 +247,10 @@ the runner built arm64 and the pod landed on amd64).
 
 | Class | Requests | Limits | HPA | Probes |
 |---|---|---|---|---|
-| `web` | 250m / 256Mi | 500m / 512Mi | 70% CPU, 2–10 | readiness + liveness HTTP `/health` |
+| `web` | 250m / 256Mi | 500m / 512Mi | 70% CPU, 2–10 | readiness + liveness HTTP `/health`, 10 s stop pause |
 | `worker` | 500m / 512Mi | 1 / 1Gi | — | liveness TCP/exec |
 | `cron` | 250m / 256Mi | 1 / 1Gi | — | — |
-| `heavy` | 1 / 1Gi | 2 / 2Gi | 70% CPU, 2–6 | readiness + liveness |
+| `heavy` | 1 / 1Gi | 2 / 2Gi | 70% CPU, 2–6 | readiness + liveness, 10 s stop pause |
 | `gpu` | 1 / 4Gi + 1 GPU | 2 / 8Gi + 1 GPU | — | liveness |
 
 Principles:

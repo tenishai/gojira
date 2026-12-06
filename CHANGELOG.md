@@ -13,6 +13,13 @@ All notable changes to Gojira are documented here. The format loosely follows
 
 ### Added
 
+- **A `web` pod pauses before it stops.** The `web` and `heavy` classes render
+  a 10-second `preStop` sleep and a grace period of 40 seconds: behind a load
+  balancer that sends to pods directly, a pod is told to stop before it leaves
+  the balancer's list, and a roll failed the requests that landed in that gap.
+  `stop_pause_seconds:` in `gojira.yaml` (0-300) sets an app's own pause on any
+  class; 0 switches it off. Existing `web` apps pick it up at their next render
+  (#173).
 - **A release tag publishes the package to PyPI.** A new `.github/workflows/pypi.yml` runs on a pushed `vX.Y.Z` tag: it checks the tag against `pyproject.toml` and that it is on main, builds the sdist and wheel with `SOURCE_DATE_EPOCH` at the commit time and runs `twine check --strict` in a `build` job with no upload token, and a `pypi` job that only downloads those files publishes them to `tenish-gojira` by Trusted Publishing. Before this, a version reached PyPI only when someone uploaded it by hand.
 - **Postgres without a rebuild.** The image now carries the Postgres driver, and
   the deployed config reads its database from an optional Secret

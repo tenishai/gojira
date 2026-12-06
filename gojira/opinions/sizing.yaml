@@ -21,6 +21,12 @@ classes:
     requests: { cpu: 250m, memory: 256Mi }
     limits: { cpu: 500m, memory: 512Mi }
     hpa: { target_cpu_percent: 70, min_replicas: 2, max_replicas: 10 }
+    # A roll with the app up is this class's promise (maxUnavailable 0, a
+    # budget of one always up). The last gap in it: a pod is told to stop
+    # before the load balancer stops sending to it, so it pauses 10 seconds
+    # first, still answering, and gets 10 more seconds of grace to match.
+    # `stop_pause_seconds:` in gojira.yaml changes it; 0 switches it off.
+    stop_pause_seconds: 10
     probes:
       readiness: { type: http, path: /health }
       liveness: { type: http, path: /health }
@@ -81,6 +87,7 @@ classes:
     requests: { cpu: "1", memory: 1Gi }
     limits: { cpu: "2", memory: 2Gi }
     hpa: { target_cpu_percent: 70, min_replicas: 2, max_replicas: 6 }
+    stop_pause_seconds: 10   # rolls behind a load balancer like web; same pause
     probes:
       readiness: { type: http, path: /health }
       liveness: { type: http, path: /health }

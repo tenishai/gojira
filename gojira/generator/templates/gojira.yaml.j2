@@ -99,6 +99,9 @@ health: {{ spec.health }}
 {% if spec.health_timeout_seconds %}
 health_timeout_seconds: {{ spec.health_timeout_seconds }}
 {% endif %}
+{% if spec.stop_pause_seconds is not none %}
+stop_pause_seconds: {{ spec.stop_pause_seconds }}   # seconds the pod keeps answering before its stop signal; 0 = none
+{% endif %}
 {% if spec.admin_port %}
 admin_port: {{ spec.admin_port }}
 {% endif %}
