@@ -93,27 +93,53 @@ def _pypi_build_step(prefix: str) -> str:
 
 
 @pytest.mark.parametrize(
-    ("ref_type", "ref_name", "ok"),
+    ("ref_name", "ok"),
     [
-        ("tag", "v1.2.3", True),
-        ("tag", "v1.2.4", False),  # pyproject.toml declares another version
-        ("tag", "release-1.2.3", False),  # not a vX.Y.Z tag
-        ("tag", "1.2.3", False),  # the declared version, but no v: only the format check stops it
-        ("branch", "main", True),  # a dry run checks no tag
+        ("v1.2.3", True),
+        ("release-1.2.3", False),  # not a vX.Y.Z tag
+        ("1.2.3", False),  # no v: only the format check stops it
     ],
 )
-def test_pypi_refuses_a_tag_pyproject_toml_does_not_declare(tmp_path, ref_type, ref_name, ok):
-    pyproject = '[project]\nname = "tenish-gojira"\nversion = "1.2.3"\n'
-    (tmp_path / "pyproject.toml").write_text(pyproject)
+def test_pypi_takes_the_version_from_the_tag(tmp_path, ref_name, ok):
+    """Issue #169: pyproject.toml declares no version, so the tag is the version.
+    The build step then checks the wheel is named exactly that."""
     env_file = tmp_path / "github_env"
     proc = subprocess.run(
         ["bash", "-e", "-c", _pypi_version_step()], cwd=tmp_path, capture_output=True, text=True,
-        env={"PATH": os.environ["PATH"], "GITHUB_REF_TYPE": ref_type, "GITHUB_REF_NAME": ref_name,
+        env={"PATH": os.environ["PATH"], "GITHUB_REF_TYPE": "tag", "GITHUB_REF_NAME": ref_name,
              "GITHUB_ENV": str(env_file)},
     )
     assert (proc.returncode == 0) is ok, proc.stdout + proc.stderr
     if ok:
         assert env_file.read_text() == "VERSION=1.2.3\n"
+
+
+def test_pypi_dry_run_names_the_version_the_checkout_would_build(tmp_path):
+    """A branch run publishes nothing and reads the version from git, the way
+    the build itself will: at a v* tag, that tag's number."""
+    if not (shutil.which("git") and shutil.which("uv")):
+        pytest.skip("needs git and uv")
+
+    def git(*args):
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args],
+                       cwd=tmp_path, check=True, capture_output=True)
+
+    git("init", "-q", "-b", "main")
+    (tmp_path / "pyproject.toml").write_text(
+        '[project]\nname = "tenish-gojira"\ndynamic = ["version"]\n[tool.setuptools_scm]\n'
+    )
+    git("add", "pyproject.toml")
+    git("commit", "-q", "-m", "on main")
+    git("tag", "v0.9.1")
+    env_file = tmp_path / "github_env"
+    proc = subprocess.run(
+        ["bash", "-e", "-c", _pypi_version_step()], cwd=tmp_path, capture_output=True, text=True,
+        env={"PATH": os.environ["PATH"], "HOME": os.environ.get("HOME", ""), "GITHUB_REF_TYPE": "branch",
+             "GITHUB_REF_NAME": "main", "GITHUB_ENV": str(env_file)},
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert env_file.read_text() == "VERSION=0.9.1\n"
+    assert "dry run" in proc.stdout
 
 
 @pytest.mark.parametrize(("tag_main", "ok"), [(True, True), (False, False)])

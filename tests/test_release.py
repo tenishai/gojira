@@ -1,8 +1,8 @@
-"""scripts/release.sh: a release is a tag on main with the version bumped
-first, and the bump arrives through a pull request (agora 71: nothing pushes
-to main directly). Runs the real script against fake git/gh/uv in a scratch
-tree; the refusals are the point — a release cut from the wrong place is the
-kind of mistake a tag makes permanent."""
+"""scripts/release.sh: a release is a tag on a green main commit, in one run
+(issue #169). The version lives in the tag; nothing on main names it, so
+there is no bump and no pull request. Runs the real script against fake
+git/gh in a scratch tree; the refusals are the point — a release cut from the
+wrong place is the kind of mistake a tag makes permanent."""
 
 import os
 import subprocess
@@ -18,13 +18,14 @@ echo "$tool $*" >> "$CALLS"
 case "$tool $*" in
   "git rev-parse --abbrev-ref HEAD") echo "${BRANCH:-main}" ;;
   "git status --porcelain --untracked-files=no") [ -n "${DIRTY:-}" ] && echo " M gojira/x.py" ;;
-  "git rev-parse HEAD") echo aaaa ;;
-  "git rev-parse origin/main") echo "${ORIGIN:-aaaa}" ;;
+  "git rev-parse HEAD") echo aaaa0000aaaa0000 ;;
+  "git rev-parse origin/main") echo "${ORIGIN:-aaaa0000aaaa0000}" ;;
   "git rev-parse -q --verify refs/tags/"*) [ -n "${TAG_EXISTS:-}" ] && exit 0; exit 1 ;;
-  "git rev-parse -q --verify refs/remotes/origin/release/"*) [ -n "${BRANCH_EXISTS:-}" ] && exit 0; exit 1 ;;
-  "git hash-object pyproject.toml") echo cafef00d ;;
-  "gh pr list --head release/"*) echo "${OPEN_PR:-}" ;;
-  "gh pr create "*) echo "https://example.invalid/pull/9" ;;
+  "git ls-remote --tags origin refs/tags/"*) [ -n "${REMOTE_TAG:-}" ] && echo "bbbb refs/tags/v1.2.0" ;;
+  "gh run list --commit aaaa0000aaaa0000 --workflow ci.yaml "*)
+    # gh applies the script's --jq itself; the fake answers what jq would:
+    # the conclusion of the newest completed run, or nothing.
+    echo "${CI_ANSWER-success}" ;;
 esac
 exit 0
 """
@@ -34,24 +35,17 @@ exit 0
 def run(tmp_path):
     tree = tmp_path / "tree"
     (tree / "scripts").mkdir(parents=True)
-    (tree / "gojira").mkdir()
     (tree / "scripts" / "release.sh").write_text((ROOT / "scripts" / "release.sh").read_text())
-    (tree / "gojira" / "__init__.py").write_text('__version__ = "0.1.0"\n')
-    (tree / "uv.lock").write_text('version = 1\n')
-    (tree / "ARCHITECTURE.md").write_text(
-        "---\ncard: repo-card:gojira\nupdated: 2026-10-07\n"
-        "anchor: pyproject.toml sha=607f25b8\nanchor: gojira/web/__main__.py sha=0aaa920c\n---\n"
-        "STATE: main, v0.1.0, working\n"
-    )
+    (tree / "pyproject.toml").write_text('[project]\nname = "tenish-gojira"\ndynamic = ["version"]\n')
+    (tree / "CHANGELOG.md").write_text("# Changelog\n\n## [v1.2.0] - 2026-12-06\n\n- a change\n")
     bindir = tmp_path / "bin"
     bindir.mkdir()
-    for tool in ("git", "gh", "uv"):
+    for tool in ("git", "gh"):
         (bindir / tool).write_text(FAKE)
         (bindir / tool).chmod(0o755)
     calls = tmp_path / "calls"
 
-    def _run(version="v1.2.0", on_main="0.1.0", **env):
-        (tree / "pyproject.toml").write_text(f'[project]\nname = "tenish-gojira"\nversion = "{on_main}"\n')
+    def _run(version="v1.2.0", **env):
         calls.write_text("")
         done = subprocess.run(
             ["bash", str(tree / "scripts" / "release.sh"), version],
@@ -63,38 +57,26 @@ def run(tmp_path):
     return _run
 
 
-def test_first_run_bumps_on_a_branch_and_opens_the_pull_request(run):
+def test_one_run_tags_the_green_main_commit_and_publishes(run):
     done, calls, tree = run()
-    assert done.returncode == 0, done.stderr
-    assert 'version = "1.2.0"' in (tree / "pyproject.toml").read_text()
-    assert '__version__ = "1.2.0"' in (tree / "gojira" / "__init__.py").read_text()
-    assert "uv lock --quiet" in calls
-    card = (tree / "ARCHITECTURE.md").read_text()
-    assert "anchor: pyproject.toml sha=cafef00d\n" in card  # re-anchored to the bumped file
-    assert "anchor: gojira/web/__main__.py sha=0aaa920c\n" in card  # the other anchor untouched
-    assert "STATE: main, v1.2.0, working" in card and "updated: 2026-10-07" not in card
-    assert calls.index("git checkout --quiet -b release/v1.2.0") < calls.index("git add pyproject.toml gojira/__init__.py uv.lock ARCHITECTURE.md")
-    assert "git commit --quiet --signoff -m release: v1.2.0" in calls
-    assert "git push --quiet -u origin release/v1.2.0" in calls
-    assert any(c.startswith("gh pr create --base main --head release/v1.2.0 --title release: v1.2.0") for c in calls)
-    assert calls[-1] == "git checkout --quiet main"
-    assert "https://example.invalid/pull/9" in done.stdout and "run this again to tag" in done.stdout
-
-
-def test_second_run_tags_the_merged_commit_and_publishes(run):
-    done, calls, tree = run(on_main="1.2.0")
     assert done.returncode == 0, done.stderr
     assert "git tag -a v1.2.0 -m Gojira v1.2.0" in calls
     assert "git push --quiet origin v1.2.0" in calls
     assert "gh release create v1.2.0 --title Gojira v1.2.0 --generate-notes" in calls
-    assert calls.index("git fetch --quiet --tags origin") < calls.index("git tag -a v1.2.0 -m Gojira v1.2.0")
-    assert not any(c.startswith(("git commit", "git checkout", "gh pr", "uv ")) for c in calls)
-    assert "STATE: main, v0.1.0, working" in (tree / "ARCHITECTURE.md").read_text()  # nothing rewritten
+    # every check before the tag: fetch, origin, the tag here and on origin, CI
+    tag_at = calls.index("git tag -a v1.2.0 -m Gojira v1.2.0")
+    for check in ("git fetch --quiet --tags origin", "git rev-parse origin/main",
+                  "git ls-remote --tags origin refs/tags/v1.2.0"):
+        assert calls.index(check) < tag_at, check
+    assert any(c.startswith("gh run list --commit aaaa0000aaaa0000 --workflow ci.yaml") and calls.index(c) < tag_at for c in calls)
+    # nothing is written to the tree and nothing but the tag is pushed
+    assert not any(c.startswith(("git commit", "git checkout", "git add", "gh pr", "uv ")) for c in calls)
+    assert 'dynamic = ["version"]' in (tree / "pyproject.toml").read_text()
+    assert "released v1.2.0" in done.stdout and "warning" not in done.stderr
 
 
-@pytest.mark.parametrize("on_main", ["0.1.0", "1.2.0"])
-def test_main_is_never_pushed(run, on_main):
-    done, calls, _ = run(on_main=on_main)
+def test_main_is_never_pushed(run):
+    done, calls, _ = run()
     assert done.returncode == 0, done.stderr
     assert not any(c.startswith("git push") and " main" in f" {c} " for c in calls)
 
@@ -111,12 +93,23 @@ def test_only_a_plain_vx_y_z_is_a_version(run, version):
     ({"DIRTY": "1"}, "tracked files have changes"),
     ({"ORIGIN": "bbbb"}, "not at origin/main"),
     ({"TAG_EXISTS": "1"}, "already exists"),
-    ({"OPEN_PR": "https://example.invalid/pull/8"}, "release pull request is open"),
-    ({"BRANCH_EXISTS": "1"}, "already exists on origin"),
+    ({"REMOTE_TAG": "1"}, "already exists on origin"),
+    ({"CI_ANSWER": "failure"}, "CI has not passed"),
+    ({"CI_ANSWER": "cancelled"}, "CI has not passed"),
+    ({"CI_ANSWER": ""}, "no completed run"),   # in progress, or never ran
 ])
-def test_refusals_happen_before_anything_is_written(run, env, word):
-    done, calls, tree = run(**env)
+def test_refusals_happen_before_anything_is_tagged(run, env, word):
+    done, calls, _ = run(**env)
     assert done.returncode == 2 and word in done.stderr, done.stderr
-    assert 'version = "0.1.0"' in (tree / "pyproject.toml").read_text()
-    assert "sha=607f25b8" in (tree / "ARCHITECTURE.md").read_text()
-    assert not any(c.startswith(("git tag", "git push", "git commit", "git checkout", "gh release", "gh pr create")) for c in calls)
+    assert not any(c.startswith(("git tag", "git push", "gh release")) for c in calls)
+
+
+def test_a_changelog_still_unreleased_is_a_warning_not_a_refusal(run):
+    """The CHANGELOG move is not what gates the tag (issue #169): say so on
+    stderr and release; the move follows in a one-line pull request."""
+    done, calls, tree = run()
+    (tree / "CHANGELOG.md").write_text("# Changelog\n\n## [Unreleased]\n\n- a change\n")
+    done, calls, _ = run()
+    assert done.returncode == 0, done.stderr
+    assert "warning: CHANGELOG.md has no '## [v1.2.0]' heading" in done.stderr
+    assert "git tag -a v1.2.0 -m Gojira v1.2.0" in calls

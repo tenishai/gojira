@@ -1,7 +1,7 @@
 ---
 card: repo-card:gojira
-updated: 2026-12-03
-anchor: pyproject.toml sha=79e6d286c01298b7471c0075b7405f79eac71f78
+updated: 2026-12-06
+anchor: pyproject.toml sha=d792a4252e827f5a5de4b06692268fb35dd8ce6b
 anchor: gojira/web/__main__.py sha=0aaa920c9cc2a9f82f65d9477eafc654a0a038d5
 ---
 # gojira — repo card
@@ -9,7 +9,7 @@ anchor: gojira/web/__main__.py sha=0aaa920c9cc2a9f82f65d9477eafc654a0a038d5
 WHAT: opinionated deploy platform for GKE. Connects a GitHub repo, provisions
 GCP identity/CI/manifests, deploys, watches for cluster drift (captures it
 back to git as a PR), and ingests usage evidence to open rightsizing PRs.
-STATE: main, v1.4.0, working and actively dogfooded; under active development
+STATE: main, versioned by its `v*` tags (the package reads the nearest one at build time, `git describe` names the image; latest at the last card update: v1.4.0), working and actively dogfooded; under active development
 (a teammate has work in progress in this worktree's sibling checkout).
 STACK: Python >=3.11 (PyPI name `tenish-gojira`, import name `gojira`), FastAPI + Jinja2/htmx web UI, SQLAlchemy (SQLite
 default, Postgres by `database.url`; the image carries both drivers, `python -m gojira.copy_db` moves an install across), PyYAML, GitHub App

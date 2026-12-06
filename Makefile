@@ -33,17 +33,19 @@ check: lint test
 
 # GKE nodes are amd64; an ARM laptop's plain `docker build` makes an image
 # that dies with `exec format error` on the cluster. bootstrap.sh sidesteps
-# this with Cloud Build; this target is for local runs.
+# this with Cloud Build; this target is for local runs. From a clone, not a
+# git worktree: the build reads the version from .git, and a worktree's .git
+# is a one-line file pointing outside the build context.
 build:
 	docker build --platform linux/amd64 -t gojira:dev .
 
 preflight:
 	./scripts/preflight.sh
 
-# Cut a release, in two runs: the first opens the release pull request (version
-# bump on release/vX.Y.Z); after it merges, the second tags the merged commit and
-# publishes the GitHub release. Nothing pushes to main. Installs that pull main
-# then build gojira:vX.Y.Z@sha256:<digest>.
+# Cut a release: one run tags the green main commit and publishes the GitHub
+# release. The version is the tag (pyproject.toml reads it from git), so there
+# is no bump and nothing pushes to main. Installs that check out the tag build
+# gojira:vX.Y.Z@sha256:<digest>.
 release:
 	./scripts/release.sh $(VERSION)
 

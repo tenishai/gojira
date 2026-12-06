@@ -36,27 +36,19 @@ MIT license.
 
 ## Cut a release
 
-A release is a tag on `main`, and the version bump that precedes it arrives
-through a pull request like every other change. From a clean, up-to-date
-checkout of `main`, run the same command twice:
+A release is a tag on `main`; the version lives in the tag and nowhere on
+`main` (`pyproject.toml` reads it from git at build time), so there is no
+bump and no release pull request:
 
 ```bash
-make release VERSION=v1.2.0   # opens the release pull request
-# merge it (squash), pull main, then:
-make release VERSION=v1.2.0   # tags the merged commit, publishes the release
+make release VERSION=v1.2.0   # tags the commit, publishes the release
 ```
 
-The first run bumps the version in `pyproject.toml`, `gojira/__init__.py` and
-`uv.lock`, re-anchors the repo card (`ARCHITECTURE.md` pins `pyproject.toml` and
-names the version), commits that as `release: v1.2.0` on a branch
-`release/v1.2.0`, pushes it and opens the pull request. The second run, which
-sees the version already on `main`, tags that commit, pushes the tag and
-publishes a GitHub release with generated notes; the pushed tag also runs
-`.github/workflows/pypi.yml`, which publishes `tenish-gojira` to pypi.org
-(RELEASING.md). `scripts/release.sh` refuses to
-run off `main`, with tracked changes, behind `origin/main`, for a tag that
-exists, or while a release pull request is still open. Nothing in it pushes to
-`main`. Every install that pulls `main` afterwards builds
+`scripts/release.sh` refuses to run off `main`, with tracked changes, behind
+`origin/main`, for a tag that exists here or on origin, or on a commit whose
+CI has not passed. Then it tags, pushes the tag and publishes a GitHub release
+with generated notes; the pushed tag also runs the PyPI workflow (RELEASING.md).
+Nothing in it pushes to `main`. Installs that check out the tag build
 `gojira:v1.2.0@sha256:<digest>`; between releases an install names its build
 `v1.2.0-<n>-g<commit>`.
 

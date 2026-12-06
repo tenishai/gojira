@@ -1,6 +1,7 @@
 # The package on PyPI: what a pushed vX.Y.Z tag turns into, as tenish-gojira.
 #
-#   1. the tag names the version pyproject.toml declares, and points at a commit on main
+#   1. the tag is vX.Y.Z-shaped and points at a commit on main; the version is the tag's
+#      (pyproject.toml declares none: setuptools-scm reads the nearest v* tag, issue #169)
 #   2. the sdist and wheel, built at the tag with SOURCE_DATE_EPOCH set to the commit time
 #      (a re-run with the same setuptools builds the same wheel; the sdist keeps file
 #      mtimes), checked with `twine check --strict`
@@ -43,18 +44,23 @@ jobs:
 
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3
 
-      - name: The tag names the version pyproject.toml declares (a branch is a dry run)
+      - name: The tag names the version (a branch is a dry run)
+        # The package has no version on main: setuptools-scm reads the nearest
+        # v* tag at build time (issue #169). On a tag the version is the tag's;
+        # the build step below checks the wheel is named exactly that, which
+        # fails if the checkout is not at the tag or the tag is not vX.Y.Z-shaped.
+        # A dry run names the version the checkout would build.
         run: |
           set -euo pipefail
-          declared="$(python3 -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')"
-          echo "pyproject.toml declares $declared"
           if [ "$GITHUB_REF_TYPE" = tag ]; then
             case "$GITHUB_REF_NAME" in v[0-9]*.[0-9]*.[0-9]*) ;; *) echo "::error::$GITHUB_REF_NAME is not a vX.Y.Z tag"; exit 1;; esac
-            [ "${GITHUB_REF_NAME#v}" = "$declared" ] || { echo "::error::tag $GITHUB_REF_NAME but pyproject.toml declares $declared"; exit 1; }
+            VERSION="${GITHUB_REF_NAME#v}"
           else
+            VERSION="$(uv run --no-project --with 'setuptools-scm>=8' python -m setuptools_scm)"
             echo "::notice::dry run from $GITHUB_REF_NAME: build and check only; nothing is published"
           fi
-          echo "VERSION=$declared" >> "$GITHUB_ENV"
+          echo "the build is version $VERSION"
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
 
       - name: A tag points at a commit on main
         if: github.ref_type == 'tag'
