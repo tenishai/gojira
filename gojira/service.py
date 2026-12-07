@@ -854,6 +854,11 @@ def upgrade_image(
         )
         GenerateArtifacts().apply(ctx)
         branch = gh.default_branch(app.repo_full_name)
+        # The skip marker: GitHub honours it anywhere in a commit message and
+        # runs no workflow for the push, so the repo's own CI never deploys
+        # this pin a second time. (It is also why a commit message that merely
+        # quotes the marker gets no CI run, as this change's own first commit
+        # found out.)
         committed = gh.commit_all(
             workdir,
             f"Upgrade {app.name} to {tag} [skip ci]\n\nPressed by {actor or 'the API'} on Gojira, which "
