@@ -1,7 +1,7 @@
 ---
 card: arch-card:gojira-observe-noto
-updated: 2026-12-06
-anchor: gojira/steps.py sha=f793d7bac94072ebd3d5a2059cf6048b793a7a7d
+updated: 2026-12-07
+anchor: gojira/steps.py sha=ed5575663b33caffc5bbb58a7c9bec7883b69424
 anchor: gojira/web/metrics.py sha=77176d6ce0984db7bfb1f165a59f5299cd19b2a1
 ---
 # observe-noto — the cross-repo contract with sibling repo noto (named argus until 2026-10-12)
@@ -60,3 +60,4 @@ CHANGE 2026-10-13: generate_artifacts prunes overlays and gojira-* workflows it 
 CHANGE 2026-10-13: build_args may reference a repository variable as ${NAME}; CIConfig.repo_variables (GOJIRA_REPO_VARIABLES) names the values and SetRepoVariables sets them; an unknown reference refuses the provision (#102).
 CHANGE 2026-10-15: generate_artifacts refuses a contract that names both `image:` and `build_args:` (#108); an `image:` contract renders a crane-copy CI step instead of a build.
 CHANGE 2026-10-23: observe defaults follow the rename — namespace `noto`, service account `noto-observe`, Job name `noto-observe-*`; GOJIRA_OBSERVE_CLUSTERS entries may carry `name=namespace/service_account` so an install whose platform still lives in `argus` names it; the wire names ARGUS_ENV / ARGUS_SUMMARY are unchanged.
+CHANGE 2026-12-07: `observe_job`, `observe_job_name` and `OBSERVE_SUMMARY_PREFIX` are public names (agora#74): a deploy target outside this repo builds the same Job and reads the same summary line.

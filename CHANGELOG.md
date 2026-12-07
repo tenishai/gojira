@@ -6,6 +6,17 @@ All notable changes to Gojira are documented here. The format loosely follows
 
 ## [Unreleased]
 
+### Changed
+
+- **`render()` and `GeneratorSpec` are a declared stable surface.** A deploy
+  target outside this repo (tenishai/agora#74: a `kubernetes` target that
+  applies what `render` returns) builds on `gojira.generator.render(GeneratorSpec)
+  -> dict[str, str]` and on `GeneratorSpec`; the module and ARCHITECTURE.md now
+  say so, and a change to either gets a CHANGELOG line, a removal a deprecation
+  first. The observe contract's helpers in `gojira.steps` are public names:
+  `observe_job`, `observe_job_name` (were `_observe_job`, `_observe_job_name`)
+  beside `OBSERVE_SUMMARY_PREFIX`.
+
 ### Upgrading
 
 - Nothing changes for an install on SQLite: with no `gojira-database` Secret the

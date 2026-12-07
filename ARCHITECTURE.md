@@ -30,7 +30,11 @@ SEAMS → card:
 - auth  gojira/web/auth.py, gojira/config.py  (three independent auth mechanisms, do not conflate them) → docs/arch/auth.md
 - observe-noto  gojira/steps.py (ObserveApp), gojira/config.py (ObserveConfig), gojira/web/metrics.py  (cross-repo contract with sibling repo noto, formerly argus) → docs/arch/observe-noto.md
 - (uncarded) gojira/generator/__init__.py — Jinja2 render of CI workflows + Kustomize
-  manifests from opinions+config. `preserve_patches`/`preserve_resources`/`preserve_generators`
+  manifests from opinions+config. **Declared stable surface** (agora#74, 2026-12-07):
+  `render(GeneratorSpec) -> dict[str, str]` and `GeneratorSpec`; a change to either gets a
+  CHANGELOG line and a removal is deprecated for a release first, because a deploy target
+  outside this repo builds on them (so do `observe_job`, `observe_job_name` and
+  `OBSERVE_SUMMARY_PREFIX` in gojira/steps.py). `preserve_patches`/`preserve_resources`/`preserve_generators`
   carry operator- and drift-authored kustomization entries through a re-render (findings
   #12, #18); `contract_fingerprint`/`stamp_contract` stop a gojira.yaml push and its setup
   PR landing as two separate deploys. `secrets_from_optional` renders Secret references the

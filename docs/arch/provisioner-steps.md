@@ -1,7 +1,7 @@
 ---
 card: arch-card:gojira-provisioner-steps
-updated: 2026-12-06
-anchor: gojira/steps.py sha=f793d7bac94072ebd3d5a2059cf6048b793a7a7d
+updated: 2026-12-07
+anchor: gojira/steps.py sha=ed5575663b33caffc5bbb58a7c9bec7883b69424
 ---
 # provisioner-steps — the idempotent scoped step engine (Deploy loop)
 

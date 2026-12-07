@@ -1214,6 +1214,11 @@ def per_project_steps() -> list[Step]:
     ]
 
 
+# The observe contract, for a deploy target other than this provisioner
+# (tenishai/agora#74): `observe_job_name`, `observe_job` and this prefix are
+# public names. A target that applies what `gojira.generator.render` produces
+# builds the same Job and reads the same summary line, importing nothing
+# underscored.
 OBSERVE_SUMMARY_PREFIX = "ARGUS_SUMMARY "
 
 
@@ -1249,10 +1254,10 @@ class ObserveApp:
         # Same canonicalization the generated CI stamps (#42); noto refuses
         # to apply anything when its own recomputation disagrees.
         sha = contract_fingerprint(contract)
-        job_name = _observe_job_name(ctx.app.name, ctx.environment.name, int(time.time()))
+        job_name = observe_job_name(ctx.app.name, ctx.environment.name, int(time.time()))
         kubectl = _kubectl(ctx)
         kubectl.apply(yaml.safe_dump(
-            _observe_job(job_name, ocfg, cfg, contract, sha, ctx.environment.name),
+            observe_job(job_name, ocfg, cfg, contract, sha, ctx.environment.name),
             sort_keys=False,
         ))
         failure = kubectl.wait_job(ocfg.namespace, job_name, cfg.active_deadline_seconds + 60)
@@ -1273,7 +1278,7 @@ class ObserveApp:
 NOTO_IMAGE_UID = 10001
 
 
-def _observe_job_name(app: str, env: str, epoch: int) -> str:
+def observe_job_name(app: str, env: str, epoch: int) -> str:
     """Unique per run — a lingering completed Job (ttl not yet elapsed) would
     reject an apply that changes immutable fields. The epoch leads and the
     variable-length app name trails, so the 63-char DNS-label cut trims the
@@ -1281,7 +1286,7 @@ def _observe_job_name(app: str, env: str, epoch: int) -> str:
     return f"noto-observe-{epoch}-{env}-{app}"[:63].rstrip("-")
 
 
-def _observe_job(name, ocfg, cfg, contract_yaml, sha, env_name) -> dict:
+def observe_job(name, ocfg, cfg, contract_yaml, sha, env_name) -> dict:
     """The Job spec, mirroring noto's README manifest ("Running observe as a
     Job") — SA and security context are noto's own prescription; env vars are
     the agreed I/O contract. The wire names (`ARGUS_ENV`, the `ARGUS_SUMMARY `
