@@ -20,7 +20,7 @@ from gojira import service
 from gojira.config import Config, ObserveClusterConfig, ObserveConfig
 from gojira.generator import contract_fingerprint
 from gojira.models import AppStatus, Base
-from gojira.steps import _observe_job_name
+from gojira.steps import observe_job_name
 
 VECTOR_DIR = Path(__file__).parent / "fixtures" / "contract_vector"
 JOB_IMAGE = "us-east4-docker.pkg.dev/p/apps/noto@sha256:" + "a" * 64
@@ -167,17 +167,17 @@ def test_observe_failure_without_summary_names_the_job_reason(session):
     assert "DeadlineExceeded" in (_step_rows(session, app)["observe@dev"].error or "")
 
 
-def test_observe_job_name_keeps_uniqueness_under_the_dns_cut():
+def testobserve_job_name_keeps_uniqueness_under_the_dns_cut():
     """A 60-char app name would otherwise push the epoch suffix past 63 and
     two runs inside the ttl would collide on an immutable Job."""
     app = "a" * 60
-    n1 = _observe_job_name(app, "dev", 1_700_000_000)
-    n2 = _observe_job_name(app, "dev", 1_700_000_001)
+    n1 = observe_job_name(app, "dev", 1_700_000_000)
+    n2 = observe_job_name(app, "dev", 1_700_000_001)
     assert n1 != n2
     for n in (n1, n2):
         assert len(n) <= 63
         assert re.fullmatch(r"[a-z0-9]([-a-z0-9]*[a-z0-9])?", n), n
-    assert _observe_job_name("short", "dev", 5) == "noto-observe-5-dev-short"
+    assert observe_job_name("short", "dev", 5) == "noto-observe-5-dev-short"
 
 
 def test_observe_reruns_on_reprovision(session):

@@ -12,6 +12,15 @@ Each env carries its own project-scoped identity, so envs may span projects.
 Opinion: every Gojira app listens on port 8080 and serves /health and
 /metrics. This uniformity is what makes generated probes and scrape configs
 work without per-app configuration.
+
+Stable surface (tenishai/agora#74): `render(GeneratorSpec) -> dict[str, str]`
+and `GeneratorSpec` are what a deploy target other than this repo's
+provisioner builds on (a `kubernetes` target applies what `render` returns,
+minus the CI workflow and the GKE-only objects). From 2026-12-07 a change to
+either name, to a `GeneratorSpec` field, or to the set of paths `render`
+returns gets a CHANGELOG line, and a removal is deprecated for a release
+first. The rendered *contents* follow the opinions and may change between
+releases; the CHANGELOG says when they do.
 """
 
 import hashlib
