@@ -22,8 +22,9 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from gojira import drift_scan
 from gojira.config import Config
+from gojira.generator import read_app_needs
 from gojira.gcp import GcloudClient, GCPClient
-from gojira.github import CI_WORKFLOW, GhCLI, GitHubAppClient, GitHubClient
+from gojira.github import CI_WORKFLOW, GhCLI, GitHubAppClient, GitHubClient, GitHubError
 from gojira.installations import DbInstallationResolver
 from gojira.k8s import KubectlCLI, KubectlClient, kustomize_build
 from gojira.models import (
@@ -38,8 +39,8 @@ from gojira.models import (
     SizingRecommendation,
     UsageProfileRow,
 )
-from gojira.provisioner import distinct_projects, provision_app
-from gojira.steps import DEPLOY_ROLES, PROMOTE_READER_ROLE, Names, promotion_plan
+from gojira.provisioner import ProvisionContext, distinct_projects, provision_app
+from gojira.steps import DEPLOY_ROLES, PROMOTE_READER_ROLE, GenerateArtifacts, Names, promotion_plan
 
 log = logging.getLogger(__name__)
 
@@ -332,6 +333,10 @@ class AppStatusView:
     # superseded it. Pushes are invisible without the webhook, so the banner
     # this feeds must say "a later push re-advances" rather than claim truth.
     rollback: dict | None = None
+    # The image upgrades Gojira itself applied (issue #178), newest first: the
+    # app page's history for an app deployed from `image:`, each one press
+    # away from being the running image again.
+    upgrades: list[dict] = field(default_factory=list)
 
 
 def _drift_views(session: Session, app_id: int) -> list[DriftView]:
@@ -737,6 +742,181 @@ def rollback_app(
     )
 
 
+# --- image upgrades (issue #178) ---------------------------------------------
+
+_DIGEST = re.compile(r"^sha256:[0-9a-f]{64}$")
+_IMAGE_LINE = re.compile(r"^(image:[ \t]*)(\S+)(.*)$", re.M)
+# What GitHub says when a branch's rules turn a push away (protected branch,
+# rulesets); anything else is a failure, not a refusal.
+_PUSH_REFUSED = re.compile(r"protected branch|GH006|GH013|rule violations|not allowed to push", re.I)
+ROLLOUT_TIMEOUT_SECONDS = 600
+
+
+def parse_image_ref(ref: str) -> tuple[str, str, str]:
+    """`(repository, tag, digest)` of a full image reference. The digest is
+    required: an upgrade names exactly the bytes it deploys."""
+    ref = ref.strip()
+    left, sep, digest = ref.partition("@")
+    if not sep or not _DIGEST.fullmatch(digest):
+        raise ValueError(
+            f"{ref or '(empty)'} names no digest: an upgrade is <repository>:<tag>@sha256:<digest>, "
+            "the bytes a release published"
+        )
+    repo, _, tag = left.rpartition(":")
+    if not repo or "/" in tag:
+        repo, tag = left, ""
+    if not repo or " " in repo:
+        raise ValueError(f"{ref} is not an image reference")
+    return repo, tag, digest
+
+
+def image_repository(ref: str) -> str:
+    """The repository part of any image reference, with tag and digest off."""
+    left = ref.strip().split("@", 1)[0]
+    repo, _, tag = left.rpartition(":")
+    return left if not repo or "/" in tag else repo
+
+
+def _rewrite_image_line(contract: str, image: str) -> str:
+    m = _IMAGE_LINE.search(contract)
+    if m is None:
+        raise ValueError("gojira.yaml has no image: line")
+    return contract[: m.start()] + f"{m.group(1)}{image}{m.group(3)}" + contract[m.end():]
+
+
+def upgrade_image(
+    session: Session,
+    app_id: int,
+    image: str,
+    actor: str,
+    clients: ProvisionClients,
+    config: Config,
+    render=None,
+) -> str:
+    """One call upgrades an app deployed from `image:` (issue #178): copy the
+    published image into the install's registry, write the new pin into the
+    deploy repo as Gojira, apply the rendered overlay with the digest pinned,
+    wait for the roll, and record who asked. The repo stays the git record of
+    what runs; no pull request, no Actions run, no pin for a person to commit
+    afterwards.
+
+    Only a new tag or digest of the image the contract already names: images
+    are built on release and an install copies, so the API never takes a
+    different image for an app. A repository whose rules refuse Gojira's
+    push gets a pull request instead and the app waits in awaiting_pr; the
+    cluster is left as it was, and that pull request's merge deploys as
+    today. Rollback is this same call with the previous reference.
+    """
+    render = render or kustomize_build
+    app = session.get(App, app_id)
+    if app is None:
+        raise ValueError(f"no such app: {app_id}")
+    if app.status != AppStatus.ACTIVE:
+        raise ValueError(f"app is {app.status}, not active — nothing to upgrade")
+    repo, tag, digest = parse_image_ref(image)
+    image = f"{repo}:{tag}@{digest}" if tag else f"{repo}@{digest}"
+    contract = clients.github.read_file(app.repo_full_name, "gojira.yaml") or ""
+    current = read_app_needs(contract).get("published_image", "") if contract.strip() else ""
+    if not current:
+        raise ValueError(
+            f"{app.name} is built from {app.repo_full_name}, not deployed from a published image: "
+            "a push to its default branch is its release"
+        )
+    if image_repository(current) != repo:
+        raise ValueError(
+            f"not the image {app.name} deploys: its contract names {image_repository(current)}, and an "
+            f"upgrade is a new tag or digest of that image, not {repo}"
+        )
+    env = app.environments[0]
+    target_repo = f"{env.cluster.ar_repo}/{app.name}"
+    tag = tag or digest[7:19]
+    clients.gcp.copy_image(image, f"{target_repo}:{tag}")
+    got = clients.gcp.image_digest(target_repo, tag)
+    if got != digest:
+        raise ValueError(
+            f"the copy of {tag} into {target_repo} resolves to {got or 'nothing'}, not {digest}: "
+            "refusing to deploy what was not asked for"
+        )
+
+    with tempfile.TemporaryDirectory() as tmp:
+        workdir = Path(tmp) / "repo"
+        gh = clients.github
+        gh.clone(app.repo_full_name, workdir)
+        contract_path = workdir / "gojira.yaml"
+        contract_path.write_text(_rewrite_image_line(contract_path.read_text(), image))
+        # The provisioner's own render, so the overlays and the workflow's
+        # contract stamp follow the new line exactly as a setup PR would
+        # carry them; nothing here is a second generator.
+        ctx = ProvisionContext(
+            app=app, config=config,
+            clients={"gcp": clients.gcp, "github": gh, "kubectl": clients.kubectl_for(env.cluster)},
+            workdir=workdir, environments=list(app.environments),
+        )
+        GenerateArtifacts().apply(ctx)
+        branch = gh.default_branch(app.repo_full_name)
+        committed = gh.commit_all(
+            workdir,
+            f"Upgrade {app.name} to {tag} [skip ci]\n\nPressed by {actor or 'the API'} on Gojira, which "
+            "copied the image into the install's registry and applied it: nothing to build, and "
+            "no run to wait for (tenishai/gojira#178).",
+        )
+        if committed:
+            try:
+                gh.push(workdir, branch)
+            except GitHubError as exc:
+                if not _PUSH_REFUSED.search(str(exc)):
+                    raise
+                head = f"gojira/upgrade-{tag}"
+                gh.checkout_branch(workdir, head)
+                gh.push(workdir, head)
+                url = gh.existing_pr(app.repo_full_name, head) or gh.open_pr(
+                    app.repo_full_name, head=head, base=branch,
+                    title=f"Upgrade {app.name} to {tag}",
+                    body=(f"{app.repo_full_name}'s rules refused Gojira's push to `{branch}`, so the pin "
+                          f"comes as a pull request. Merging it deploys `{image}` through the "
+                          f"repository's own workflow.\n\nPressed by {actor or 'the API'} on Gojira."),
+                )
+                app.setup_pr_url = url
+                app.status = AppStatus.AWAITING_PR
+                session.add(Event(app_id=app.id, type="app.upgrade_pr_opened", payload_json=json.dumps({
+                    "environment": env.name, "from": current, "to": image, "actor": actor, "pr": url,
+                })))
+                session.commit()
+                log.info("upgrade of %s to %s needs a review: %s", app.name, tag, url)
+                return (f"{app.repo_full_name}'s rules refused Gojira's push, so the pin is a pull request: "
+                        f"{url}. Merge it and its workflow deploys {tag}; the cluster is unchanged until then")
+        overlay = workdir / "k8s" / "overlays" / env.name
+        kust_path = overlay / "kustomization.yaml"
+        kust = yaml.safe_load(kust_path.read_text()) or {}
+        kust["images"] = [{"name": "gojira-app", "newName": target_repo, "newTag": tag, "digest": digest}]
+        kust_path.write_text(yaml.safe_dump(kust, sort_keys=False))
+        docs = render(overlay)
+        if not docs:
+            raise ValueError(f"k8s/overlays/{env.name} renders no objects — refusing an empty apply")
+        kubectl = clients.kubectl_for(env.cluster)
+        kubectl.apply(yaml.safe_dump_all(docs, sort_keys=False))
+        if app.workload_class != "cron":
+            failure = kubectl.rollout_status(env.namespace, app.name, ROLLOUT_TIMEOUT_SECONDS)
+            if failure:
+                session.add(Event(app_id=app.id, type="app.upgrade_failed", payload_json=json.dumps({
+                    "environment": env.name, "from": current, "to": image, "actor": actor, "error": failure,
+                })))
+                session.commit()
+                raise RuntimeError(
+                    f"{tag} is applied and {app.repo_full_name} carries the pin, but the rollout did not "
+                    f"finish: {failure}. The previous image is one press away: {current}"
+                )
+
+    session.add(Event(app_id=app.id, type="app.upgraded", payload_json=json.dumps({
+        "environment": env.name, "from": current, "to": image,
+        "image": f"{target_repo}:{tag}@{digest}", "actor": actor, "committed": committed,
+    })))
+    session.commit()
+    log.info("upgrade applied for %s (%s -> %s) by %s", app.name, env.name, tag, actor or "?")
+    pin = f"{app.repo_full_name} carries the pin" if committed else f"{app.repo_full_name} already named it"
+    return f"{env.name} now runs {tag} ({digest[:19]}…); {pin}"
+
+
 def open_revert_pr(
     session: Session, app_id: int, sha: str, github: GitHubClient, actor: str = ""
 ) -> str:
@@ -884,6 +1064,10 @@ def app_status(session: Session, app_id: int) -> AppStatusView:
             select(Event).where(Event.app_id == app_id).order_by(Event.id.desc())
         )
     )[:20]
+    upgrades = [
+        {**json.loads(e.payload_json or "{}"), "at": str(e.created_at)}
+        for e in events if e.type == "app.upgraded"
+    ]
     rollback = None
     for e in events:  # newest first — first hit decides
         if e.type in ("app.redeployed", "app.revert_pr_opened"):
@@ -902,4 +1086,18 @@ def app_status(session: Session, app_id: int) -> AppStatusView:
         drift=_drift_views(session, app_id),
         sizing=_sizing_views(session, app_id),
         rollback=rollback,
+        upgrades=upgrades,
     )
+
+
+def last_upgrade(session: Session, app_id: int) -> dict | None:
+    """The newest `app.upgraded` payload with its time, or None: what
+    `GET /api/v1/apps/{id}` reports as the running image for an app
+    deployed from `image:`."""
+    e = session.scalars(
+        select(Event).where(Event.app_id == app_id, Event.type == "app.upgraded")
+        .order_by(Event.id.desc())
+    ).first()
+    if e is None:
+        return None
+    return {**json.loads(e.payload_json or "{}"), "at": str(e.created_at)}

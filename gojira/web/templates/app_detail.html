@@ -31,6 +31,42 @@
   </div>
 
   <h2>Deploy history</h2>
+  {% if v.upgrades %}
+  {% set u = v.upgrades[0] %}
+  <div class="card" style="border-left:4px solid #2563eb">
+    <p><strong>{{ u.environment }}</strong> runs <span class="mono">{{ u.to }}</span>
+      {% if u.actor %}since {{ u.actor }} pressed{% else %}since{% endif %}
+      <span class="muted">({{ u.at }})</span>{% if u.from %}, before that <span class="mono">{{ u.from }}</span>{% endif %}.
+      The repo carries the pin; nothing was built and no run was waited for.</p>
+    {% if u.from %}
+    <form method="post" action="/apps/{{ v.app.id }}/image" style="display:inline">
+      <input type="hidden" name="image" value="{{ u.from }}">
+      <button type="submit" style="margin:0">Roll back to the previous image</button>
+    </form>
+    {% endif %}
+  </div>
+  {% endif %}
+  <div class="card">
+    <form method="post" action="/apps/{{ v.app.id }}/image">
+      <label>Upgrade to a published image
+        <input type="text" name="image" placeholder="registry/path:tag@sha256:…" style="width:100%;font-family:monospace">
+      </label>
+      <p class="muted">For an app deployed from <code>image:</code>: a new tag and digest of the same
+        image. Gojira copies it into this install's registry, writes the pin into the repo, applies and
+        waits for the roll. Built-from-source apps release with a push to their default branch.</p>
+      <button type="submit">Upgrade to</button>
+    </form>
+  </div>
+  {% for u in v.upgrades[1:] %}
+  <div class="card">
+    <p><span class="mono">{{ u.to }}</span> {% if u.actor %}by {{ u.actor }}{% endif %}
+      <span class="muted">{{ u.at }}</span>
+      <form method="post" action="/apps/{{ v.app.id }}/image" style="display:inline">
+        <input type="hidden" name="image" value="{{ u.to }}">
+        <button type="submit" style="margin:0 0 0 8px;font-size:0.8em;padding:4px 10px">Roll back to this</button>
+      </form></p>
+  </div>
+  {% endfor %}
   {% if v.rollback %}
   <div class="card" style="border-left:4px solid #d97706">
     <p><strong>{{ v.rollback.environment }}</strong> was rolled back to

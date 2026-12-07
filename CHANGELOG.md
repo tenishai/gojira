@@ -6,6 +6,26 @@ All notable changes to Gojira are documented here. The format loosely follows
 
 ## [Unreleased]
 
+### Added
+
+- **An upgrade is one call to Gojira** (#178, first increment). For an app
+  deployed from `image:`, `POST /api/v1/apps/{id}/image` with
+  `<repository>:<tag>@sha256:<digest>`, or the app page's "Upgrade to" form,
+  copies the published image into the install's registry (the image now
+  carries `crane`), writes the new `image:` line into the deploy repo as
+  Gojira, one commit on the default branch with `[skip ci]`, re-renders the
+  overlays and the workflow's contract stamp with the provisioner's own
+  render, applies the overlay with the digest pinned, waits for the roll, and
+  records `app.upgraded` with who pressed, from what and to what. No pull
+  request, no Actions run, no pin to commit by hand. The page shows the
+  running image with the previous one a press away, and
+  `GET /api/v1/apps/{id}` reports the last upgrade. Only a new tag or digest
+  of the image the contract already names is accepted; a copy whose digest is
+  not the one asked for is refused before anything is written; a repo whose
+  rules refuse the push gets a pull request and the app waits in
+  `awaiting_pr` with the cluster untouched; a roll that does not finish says
+  so and names the way back.
+
 ### Changed
 
 - **`render()` and `GeneratorSpec` are a declared stable surface.** A deploy

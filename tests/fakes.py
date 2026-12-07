@@ -40,6 +40,18 @@ class FakeGCPClient(GCPClient):
         self.calls.append(f"image_digest:{image}:{tag}")
         return self.image_digests.get(f"{image}:{tag}")
 
+    # copy_image: raises copy_error when set; else the target holds the
+    # source's digest (copied_digest overrides it, to script a wrong copy)
+    copy_error: Exception | None = None
+    copied_digest: str | None = None
+
+    def copy_image(self, source, target):
+        self.calls.append(f"copy_image:{source}->{target}")
+        if self.copy_error is not None:
+            raise self.copy_error
+        digest = self.copied_digest or (source.split("@", 1)[1] if "@" in source else "sha256:" + "0" * 64)
+        self.image_digests[target] = digest
+
     def api_enabled(self, project, api):
         return api in self.enabled_apis
 
@@ -206,6 +218,13 @@ class FakeKubectlClient(KubectlClient):
     def create_job_from_cronjob(self, namespace, name, cronjob):
         self.calls.append(f"job:{namespace}/{name}<-{cronjob}")
 
+    # rollout_status: preset rollout_failure to script a roll that never finishes
+    rollout_failure: str | None = None
+
+    def rollout_status(self, namespace, deployment, timeout_seconds):
+        self.calls.append(f"rollout:{namespace}/{deployment}")
+        return self.rollout_failure
+
     # observe: preset job_failure (None = Complete) / job_log_text to script the Job outcome
     job_failure: str | None = None
     job_log_text = "ARGUS_SUMMARY observed app/dev: 3 steps applied, 1 skipped, contract abc123def456"
@@ -354,10 +373,17 @@ class FakeGitHubClient(GitHubClient):
         if getattr(self, "nothing_to_commit", False):
             return False
         self.committed = True
+        self.commit_messages = getattr(self, "commit_messages", []) + [message]
         return True
+
+    # push raises push_error once when set (a branch's rules turning the push away)
+    push_error: Exception | None = None
 
     def push(self, workdir, branch):
         self.calls.append(f"push:{branch}")
+        if self.push_error is not None:
+            exc, self.push_error = self.push_error, None
+            raise exc
         self.pushed = branch
 
     def existing_pr(self, repo, head):

@@ -27,6 +27,23 @@ RUN apt-get update && apt-get upgrade -y \
         google-cloud-cli kubectl google-cloud-cli-gke-gcloud-auth-plugin \
     && apt-get clean && rm -rf /var/lib/apt/lists/*
 
+# crane: an upgrade of an app deployed from `image:` is Gojira's own copy of
+# the published image into the install's registry (issue #178), and gcloud
+# copies nothing between registries. One release, pinned by its sha256 for
+# each architecture; `crane version` is the build's proof it runs. A bare ARG:
+# under buildx's docker-container driver a default would stick, and the
+# classic builder (Cloud Build) leaves it empty, so amd64 is the fallback.
+ARG TARGETARCH
+RUN set -eu; case "${TARGETARCH:-amd64}" in \
+      amd64) f=go-containerregistry_Linux_x86_64.tar.gz; sum=0ab7a1d6932a213aed964ce97666c3077fe691c8606413674a8b3e0b9ec4cda0 ;; \
+      arm64) f=go-containerregistry_Linux_arm64.tar.gz; sum=898c0cff975f898a33e8c4580bdafb0e7c02c7faa33374e946762f97c4ab7110 ;; \
+      *) echo "no crane build for ${TARGETARCH}" >&2; exit 1 ;; \
+    esac \
+    && curl -fsSLo /tmp/crane.tgz "https://github.com/google/go-containerregistry/releases/download/v0.22.1/$f" \
+    && echo "$sum  /tmp/crane.tgz" | sha256sum -c - >/dev/null \
+    && tar -xzf /tmp/crane.tgz -C /usr/local/bin crane && rm /tmp/crane.tgz \
+    && crane version
+
 # The package is built in its own stage so the repository's .git, which the
 # version comes from, never reaches the image: setuptools-scm reads the nearest
 # v* tag at build time (issue #169), the same tag scripts/bootstrap.sh names the

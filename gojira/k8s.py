@@ -94,6 +94,12 @@ class KubectlClient(ABC):
         """Run one Job off a CronJob's template now. Jobs are immutable, so a
         previous run of the same name is deleted first."""
 
+    @abstractmethod
+    def rollout_status(self, namespace: str, deployment: str, timeout_seconds: int) -> str | None:
+        """Block until the Deployment's rollout completes: None on success,
+        else kubectl's own reason (a timeout, an image that will not pull)."""
+        ...
+
 
 class KubectlCLI(KubectlClient):
     """kubectl-backed client, pinned to one kubeconfig context."""
@@ -203,6 +209,15 @@ class KubectlCLI(KubectlClient):
     def job_logs(self, namespace: str, name: str, tail: int = 20) -> str:
         result = self._run("logs", f"job/{name}", "-n", namespace, f"--tail={tail}")
         return result.stdout if result.returncode == 0 else ""
+
+    def rollout_status(self, namespace: str, deployment: str, timeout_seconds: int) -> str | None:
+        result = self._run(
+            "rollout", "status", f"deployment/{deployment}", "-n", namespace,
+            f"--timeout={timeout_seconds}s",
+        )
+        if result.returncode == 0:
+            return None
+        return (result.stderr or result.stdout or "rollout did not complete").strip().splitlines()[-1]
 
     def create_job_from_cronjob(self, namespace: str, name: str, cronjob: str) -> None:
         result = self._run("delete", "job", name, "-n", namespace, "--ignore-not-found")
