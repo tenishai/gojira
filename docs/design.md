@@ -200,7 +200,15 @@ and connect accepts it on that basis; `image:` next to `build_args:` is
 refused, since there is no build for the arguments. It exists for the person
 deploying software they did not write, in an org whose GitHub App cannot see
 the upstream repo: a deploy repo of `gojira.yaml` plus the `k8s/base` the
-upstream keeps, and an upgrade is a tag bump in one file. The deploy
+upstream keeps. An upgrade is one call (issue #178, 2026-12-07):
+`POST /api/v1/apps/{id}/image` copies the new digest into the install's
+registry, writes the pin into the repo as Gojira (direct to the default
+branch, `[skip ci]`; a pull request only where the repo's rules refuse),
+applies the rendered overlay with the digest pinned, waits for the roll and
+records who asked, so the repo stays the git record and nothing runs in
+anyone's GitHub Actions. The same call with the previous reference is the
+rollback, and only a new tag or digest of the contract's own image is
+accepted: images are built on release and an install copies. The deploy
 identity must be able to read the source registry; a private Artifact
 Registry needs it granted `roles/artifactregistry.reader` there, which the
 platform does not do across projects.

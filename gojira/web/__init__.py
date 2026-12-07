@@ -281,6 +281,26 @@ def create_app(
             f"/apps/{app_id}?history=1&notice={quote(msg)}", status_code=303
         )
 
+    @app.post("/apps/{app_id}/image")
+    def upgrade_image(
+        app_id: int,
+        request: Request,
+        image: str = Form(""),
+        session: Session = Depends(get_session),
+    ):
+        # The person's twin of POST /api/v1/apps/{id}/image (issue #178): one
+        # press upgrades an app deployed from `image:`, and the same press
+        # with the previous reference is its rollback.
+        try:
+            msg = service.upgrade_image(
+                session, app_id, image=image, actor=identity_from(request),
+                clients=request.app.state.clients, config=request.app.state.config,
+            )
+        except Exception as exc:
+            log.warning("upgrade failed for app %s: %s", app_id, exc)
+            return RedirectResponse(f"/apps/{app_id}?error={quote(str(exc)[:300])}", status_code=303)
+        return RedirectResponse(f"/apps/{app_id}?notice={quote(msg)}", status_code=303)
+
     @app.post("/apps/{app_id}/revert-pr")
     def revert_pr(
         app_id: int,
@@ -631,6 +651,9 @@ def create_app(
                 "setup_pr_url": app_obj.setup_pr_url,
                 "auto_merge_setup_pr": app_obj.auto_merge_setup_pr,
                 "handed_over": app_obj.handed_over,
+                # The last image upgrade Gojira applied (issue #178): the
+                # running image of an app deployed from `image:`, who and when.
+                "upgrade": service.last_upgrade(session, app_id),
                 "steps": [
                     {"name": s.step_name, "status": s.status, "error": s.error}
                     for s in app_obj.steps
@@ -700,6 +723,41 @@ def create_app(
             config=request.app.state.config,
         )
         return JSONResponse({"id": app_id, "status": "provisioning"}, status_code=202)
+
+    class ImageIn(BaseModel):
+        image: str
+
+    @app.post("/api/v1/apps/{app_id}/image")
+    def api_upgrade_image(
+        app_id: int,
+        request: Request,
+        body: ImageIn,
+        session: Session = Depends(get_session),
+    ):
+        # An upgrade is one call (issue #178): Gojira copies the published
+        # image into the install's registry, writes the pin into the deploy
+        # repo as itself, applies, waits for the roll and records the caller.
+        # Plain def: the copy and the rollout take real time and belong on
+        # Starlette's threadpool, not the event loop. The caller is the token
+        # (the installer pressing for a person), named as such.
+        if err := auth.api_token_error(request, request.app.state.config.auth):
+            return err
+        app_obj = session.get(models.App, app_id)
+        if app_obj is None:
+            return JSONResponse({"error": "not found"}, status_code=404)
+        try:
+            msg = service.upgrade_image(
+                session, app_id, image=body.image, actor="api token",
+                clients=request.app.state.clients, config=request.app.state.config,
+            )
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=422)
+        except Exception as exc:
+            log.warning("upgrade failed for app %s: %s", app_id, exc)
+            return JSONResponse({"error": str(exc)[:500]}, status_code=502)
+        session.refresh(app_obj)
+        return JSONResponse({"id": app_id, "status": app_obj.status, "message": msg,
+                             "upgrade": service.last_upgrade(session, app_id)})
 
     @app.post("/api/v1/apps/{app_id}/sync")
     def api_sync(app_id: int, request: Request, session: Session = Depends(get_session)):

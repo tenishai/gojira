@@ -169,6 +169,15 @@ class GCPClient(ABC):
         ...
 
     @abstractmethod
+    def copy_image(self, source: str, target: str) -> None:
+        """Copy the image at `source` (a full reference, by tag or digest) to
+        `target` (`repo:tag`), every platform of it, so that target's digest
+        is source's. The upgrade of an app deployed from `image:` (issue
+        #178): Gojira's own copy into the install's registry, where the
+        generated CI used to run `crane copy` on someone's runner."""
+        ...
+
+    @abstractmethod
     def image_digest(self, image: str, tag: str) -> str | None:
         """The sha256 digest the registry holds for image:tag, or None when the
         tag doesn't exist (that commit was never built and pushed here). The
@@ -180,9 +189,28 @@ class GCPClient(ABC):
 class GcloudClient(GCPClient):
     """gcloud-backed GCPClient. Each method maps to one or two gcloud commands."""
 
-    def __init__(self, runner: CommandRunner | None = None, gcloud: str = "gcloud"):
+    def copy_image(self, source: str, target: str) -> None:
+        # crane, not gcloud: gcloud copies nothing between registries. Every
+        # Artifact Registry or GCR host involved is logged into with this
+        # process's own token (Workload Identity in the pod, the operator's
+        # gcloud on a laptop); a public source such as ghcr.io needs none.
+        token = self._exec("auth", "print-access-token")
+        hosts = {ref.split("/", 1)[0] for ref in (source, target)}
+        for host in sorted(h for h in hosts if h.endswith((".pkg.dev", "gcr.io"))):
+            result = self._runner.run(
+                [self._crane, "auth", "login", host, "-u", "oauth2accesstoken", "--password-stdin"],
+                stdin=token,
+            )
+            if result.returncode != 0:
+                raise GCPError(f"crane auth login {host} failed: {result.stderr or result.stdout}")
+        result = self._runner.run([self._crane, "copy", source, target])
+        if result.returncode != 0:
+            raise GCPError(f"crane copy {source} -> {target} failed: {result.stderr or result.stdout}")
+
+    def __init__(self, runner: CommandRunner | None = None, gcloud: str = "gcloud", crane: str = "crane"):
         self._run = (runner or CommandRunner()).run
         self._gcloud = gcloud
+        self._crane = crane
 
     # --- helpers -------------------------------------------------------------
 
