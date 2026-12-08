@@ -26,6 +26,10 @@ case "$tool $*" in
     # gh applies the script's --jq itself; the fake answers what jq would:
     # the conclusion of the newest completed run, or nothing.
     echo "${CI_ANSWER-success}" ;;
+  "gh release create "*)
+    # keep the notes the script handed over, so a test can read them
+    prev=""; for a in "$@"; do [ "$prev" = "--notes-file" ] && cp "$a" "$CALLS.notes"; prev="$a"; done ;;
+  "gh pr create "*) echo "https://github.com/acme/gojira/pull/9" ;;
 esac
 exit 0
 """
@@ -47,6 +51,7 @@ def run(tmp_path):
 
     def _run(version="v1.2.0", **env):
         calls.write_text("")
+        (tmp_path / "calls.notes").unlink(missing_ok=True)
         done = subprocess.run(
             ["bash", str(tree / "scripts" / "release.sh"), version],
             capture_output=True, text=True,
@@ -57,19 +62,26 @@ def run(tmp_path):
     return _run
 
 
+def _notes(tree):
+    return (tree.parent / "calls.notes").read_text() if (tree.parent / "calls.notes").exists() else None
+
+
 def test_one_run_tags_the_green_main_commit_and_publishes(run):
     done, calls, tree = run()
     assert done.returncode == 0, done.stderr
     assert "git tag -a v1.2.0 -m Gojira v1.2.0" in calls
     assert "git push --quiet origin v1.2.0" in calls
-    assert "gh release create v1.2.0 --title Gojira v1.2.0 --generate-notes" in calls
+    # the notes are the CHANGELOG's entry for the version, GitHub's list under them
+    release = next(c for c in calls if c.startswith("gh release create v1.2.0 "))
+    assert "--title Gojira v1.2.0" in release and "--notes-file" in release and "--generate-notes" in release
+    assert _notes(tree) == "\n- a change\n"
     # every check before the tag: fetch, origin, the tag here and on origin, CI
     tag_at = calls.index("git tag -a v1.2.0 -m Gojira v1.2.0")
     for check in ("git fetch --quiet --tags origin", "git rev-parse origin/main",
                   "git ls-remote --tags origin refs/tags/v1.2.0"):
         assert calls.index(check) < tag_at, check
     assert any(c.startswith("gh run list --commit aaaa0000aaaa0000 --workflow ci.yaml") and calls.index(c) < tag_at for c in calls)
-    # nothing is written to the tree and nothing but the tag is pushed
+    # the heading was already there: nothing is written to the tree and nothing but the tag is pushed
     assert not any(c.startswith(("git commit", "git checkout", "git add", "gh pr", "uv ")) for c in calls)
     assert 'dynamic = ["version"]' in (tree / "pyproject.toml").read_text()
     assert "released v1.2.0" in done.stdout and "warning" not in done.stderr
@@ -104,12 +116,37 @@ def test_refusals_happen_before_anything_is_tagged(run, env, word):
     assert not any(c.startswith(("git tag", "git push", "gh release")) for c in calls)
 
 
-def test_a_changelog_still_unreleased_is_a_warning_not_a_refusal(run):
-    """The CHANGELOG move is not what gates the tag (issue #169): say so on
-    stderr and release; the move follows in a one-line pull request."""
+def test_an_unreleased_entry_is_the_notes_and_the_heading_move_is_opened_by_the_script(run):
+    """Nobody moves the heading before the tag any more: [Unreleased] is the
+    release notes as it stands, and after the tag the script moves it under the
+    version on a branch and opens the pull request. main is never pushed."""
     done, calls, tree = run()
-    (tree / "CHANGELOG.md").write_text("# Changelog\n\n## [Unreleased]\n\n- a change\n")
-    done, calls, _ = run()
+    (tree / "CHANGELOG.md").write_text("# Changelog\n\n## [Unreleased]\n\n### Added\n\n- a change\n\n## [v1.1.0] - 2026-11-01\n\n- older\n")
+    done, calls, tree = run()
     assert done.returncode == 0, done.stderr
-    assert "warning: CHANGELOG.md has no '## [v1.2.0]' heading" in done.stderr
-    assert "git tag -a v1.2.0 -m Gojira v1.2.0" in calls
+    assert "warning" not in done.stderr
+    assert _notes(tree) == "\n### Added\n\n- a change\n"   # $(...) drops the trailing blank line
+    tag_at = calls.index("git tag -a v1.2.0 -m Gojira v1.2.0")
+    assert any(c.startswith("gh release create v1.2.0 ") and "--notes-file" in c for c in calls)
+    # the move: branch, commit, push the branch, open the PR, back to main; all after the tag
+    for check in ("git checkout --quiet -b chore/changelog-v1.2.0", "git add CHANGELOG.md",
+                  "git push --quiet -u origin chore/changelog-v1.2.0", "git checkout --quiet main"):
+        assert calls.index(check) > tag_at, check
+    assert any(c.startswith("git commit --quiet -s -m CHANGELOG: v1.2.0") for c in calls)
+    assert any(c.startswith("gh pr create --title CHANGELOG: v1.2.0 --base main --head chore/changelog-v1.2.0") for c in calls)
+    assert not any(c.startswith("git push") and " main" in f" {c} " for c in calls)
+    text = (tree / "CHANGELOG.md").read_text()
+    assert text.startswith("# Changelog\n\n## [Unreleased]\n\n## [v1.2.0] - ")
+    assert "\n\n### Added\n\n- a change\n\n## [v1.1.0] - 2026-11-01\n" in text
+    assert "merge it whenever" in done.stdout and "pull/9" in done.stdout
+
+
+def test_an_empty_changelog_entry_means_generated_notes_only_and_a_warning(run):
+    done, calls, tree = run()
+    (tree / "CHANGELOG.md").write_text("# Changelog\n\n## [Unreleased]\n\n## [v1.1.0] - 2026-11-01\n\n- older\n")
+    done, calls, tree = run()
+    assert done.returncode == 0, done.stderr
+    assert "warning: CHANGELOG.md has nothing under" in done.stderr
+    assert "gh release create v1.2.0 --title Gojira v1.2.0 --generate-notes" in calls
+    assert _notes(tree) is None
+    assert not any(c.startswith(("gh pr", "git checkout", "git commit")) for c in calls)
