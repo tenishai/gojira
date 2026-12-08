@@ -6,6 +6,8 @@ All notable changes to Gojira are documented here. The format loosely follows
 
 ## [Unreleased]
 
+## [v1.6.1] - 2026-12-08
+
 ### Changed
 
 - **The release notes are the CHANGELOG entry, and nobody moves a heading by
