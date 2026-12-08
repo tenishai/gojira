@@ -6,6 +6,16 @@ All notable changes to Gojira are documented here. The format loosely follows
 
 ## [Unreleased]
 
+## [v1.6.0] - 2026-12-08
+
+### Upgrading
+
+- Nothing to do. An app deployed from `image:` gets the release picker on its
+  page once its `gojira.yaml` says `releases: <registry>/<path>`; the stack
+  installer writes that line into the deploy repos it makes from its #48.
+- A cron-class app can be re-rendered again (its `schedule:` is read back from
+  the contract); an existing cron app changes nothing until its next render.
+
 ### Added
 
 - **The app page says what runs and offers what is newer** (#182, first
@@ -24,6 +34,16 @@ All notable changes to Gojira are documented here. The format loosely follows
   `releases:` the page says what line to add and keeps the reference by hand.
   The `image:` line Gojira writes now carries its own note (`# <tag>, set on
   Gojira by <who> (<date>)`) in place of the previous writer's.
+
+### Fixed
+
+- The app page said "is built from" about an app whose `gojira.yaml` it could
+  not read; the error comes first now. `POST /api/v1/apps/{id}/image` refuses a
+  `backup` value that is neither `taken` nor `none` (it used to roll a stateful
+  app with no answer in its receipt). A cron-class app died on every re-render
+  because the spec refused to exist without a schedule before the contract
+  holding it was read; the schedule is a need read back like the others and
+  the check happens at render. All three found by the black-box tester on #183.
 
 ## [v1.5.0] - 2026-12-08
 
