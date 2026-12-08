@@ -24,7 +24,9 @@
   {% if v.app.status == "active" %}
   <h2>Releases</h2>
   <div class="card">
-    {% if not r.contract_image %}
+    {% if r.error and not r.releases %}
+    <p class="err">{{ r.error }}</p>
+    {% elif not r.contract_image %}
     <p>{{ v.app.name }} is built from <span class="mono">{{ v.app.repo_full_name }}</span>: a push to its default
       branch is its release. <a href="/apps/{{ v.app.id }}?history=1">Recent deploys</a> are below, each a press from
       running again.</p>

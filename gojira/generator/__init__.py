@@ -362,6 +362,8 @@ def read_app_needs(gojira_yaml_text: str) -> dict:
         needs["published_image"] = doc["image"].strip()
     if isinstance(doc.get("releases"), str) and doc["releases"].strip():
         needs["releases"] = doc["releases"].strip().rstrip("/")
+    if isinstance(doc.get("schedule"), str) and doc["schedule"].strip():
+        needs["schedule"] = doc["schedule"].strip()   # a cron app's own; read back on every render
     if doc.get("arch") in ARCHES:
         needs["arch"] = doc["arch"]  # said, so kept — even amd64 on an arm64 platform
     if isinstance(doc.get("node_selector"), dict):
@@ -747,8 +749,6 @@ class GeneratorSpec(BaseModel):
                 f"unknown workload class {self.workload_class!r}, "
                 f"expected one of {WORKLOAD_CLASSES}"
             )
-        if self.workload_class == "cron" and not self.schedule:
-            raise ValueError("cron workload class requires a schedule")
         if not self.environments:
             raise ValueError("spec needs at least one environment")
         return self
@@ -1168,6 +1168,12 @@ def stamp_contract(workflow_text: str, gojira_yaml_text: str) -> str:
 
 def render(spec: GeneratorSpec) -> dict[str, str]:
     """Render all artifacts for an app. Returns {repo-relative path: content}."""
+    if spec.workload_class == "cron" and not spec.schedule:
+        # Checked here and not when the spec is made: the provisioner builds
+        # the spec from the database and then applies the contract, and the
+        # schedule lives in the contract (issue #182 found a cron app whose
+        # every re-render died before gojira.yaml was read).
+        raise ValueError("cron workload class requires a schedule (schedule: in gojira.yaml)")
     sizing = load_sizing()
     cls = sizing.classes[spec.workload_class]
     if spec.overrides is not None:

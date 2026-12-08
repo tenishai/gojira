@@ -774,11 +774,14 @@ def create_app(
         app_obj = session.get(models.App, app_id)
         if app_obj is None:
             return JSONResponse({"error": "not found"}, status_code=404)
+        if body.backup not in ("", "taken", "none"):
+            return JSONResponse({"error": f"backup must be 'taken' or 'none' (got {body.backup!r}); "
+                                 "leave it out when the caller has its own backup gate"}, status_code=422)
         try:
             msg = service.upgrade_image(
                 session, app_id, image=body.image, actor="api token",
                 clients=request.app.state.clients, config=request.app.state.config,
-                backup=body.backup if body.backup in ("taken", "none") else None,
+                backup=body.backup or None,
             )
         except ValueError as exc:
             return JSONResponse({"error": str(exc)}, status_code=422)

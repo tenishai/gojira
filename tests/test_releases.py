@@ -289,3 +289,52 @@ def test_a_source_built_app_says_a_push_is_its_release(tmp_path):
     web, app_id = _web(tmp_path, _clients(DeployRepoGitHub("app: a\nclass: web\n"), _gcp()))
     partial = web.get(f"/apps/{app_id}/running").text
     assert "is built from" in partial and "push to its default" in partial and "<select" not in partial
+
+
+# --- what the black-box tester found on the first build (Inkling, 2026-12-08) -----
+
+def test_a_deploy_repo_that_cannot_be_read_is_a_sentence_not_a_claim(tmp_path):
+    """The page said "is built from" about an app whose gojira.yaml it could not
+    read: the error comes before any claim about the app."""
+    github = DeployRepoGitHub(CONTRACT)
+
+    def boom(repo, path):
+        raise RuntimeError("gh api 404")
+    github.read_file = boom
+    web, app_id = _web(tmp_path, _clients(github, _gcp()))
+    r = web.get(f"/apps/{app_id}/running")
+    assert r.status_code == 200 and "could not read gojira.yaml" in r.text and "is built from" not in r.text
+
+
+def test_the_api_refuses_a_backup_answer_that_is_neither_taken_nor_none(tmp_path, monkeypatch):
+    """"bogus" used to become "nobody was asked" and the app rolled with no
+    answer in its receipt. Absent is the caller's own gate; anything else is a 422."""
+    import gojira.service as svc
+    monkeypatch.setattr(svc, "kustomize_build", lambda overlay: [{"kind": "Deployment", "metadata": {"name": "a"}}])
+    web, app_id = _web(tmp_path, _clients(DeployRepoGitHub(STATEFUL), _gcp()), token="t")
+    r = web.post(f"/api/v1/apps/{app_id}/image", json={"image": f"{MIRROR}:1.1.0@{NEW}", "backup": "bogus"},
+                 headers={"Authorization": "Bearer t"})
+    assert r.status_code == 422 and "backup must be 'taken' or 'none'" in r.json()["error"]
+    assert service.last_upgrade  # nothing rolled:
+    assert web.get(f"/api/v1/apps/{app_id}", headers={"Authorization": "Bearer t"}).json()["upgrade"] is None
+    r = web.post(f"/api/v1/apps/{app_id}/image", json={"image": f"{MIRROR}:1.1.0@{NEW}"},
+                 headers={"Authorization": "Bearer t"})
+    assert r.status_code == 200 and "backup" not in r.json()["upgrade"]
+
+
+def test_a_cron_app_keeps_its_schedule_through_a_press(session):
+    """The schedule lives in the contract; the re-render used to build the spec
+    from the database alone and die before reading it, so every press on a
+    cron app failed. It is read back like every other need."""
+    app, cluster = _active_app(session, workload_class="cron")
+    contract = CONTRACT.replace("class: web", 'class: cron\nschedule: "0 3 * * *"')
+    github, gcp = DeployRepoGitHub(contract), _gcp()
+    clients = _clients(github, gcp)
+    msg = service.upgrade_image(session, app.id, image=f"{MIRROR}:1.1.0@{NEW}", actor="x",
+                                clients=clients, config=Config(), render=_render({}))
+    assert "now runs 1.1.0" in msg
+    assert 'schedule: "0 3 * * *"' in github.tree_at_commit["gojira.yaml"]
+    assert "rollout:ns/a" not in clients.kubectl_for(cluster).calls   # a CronJob has no rollout to await
+    assert read_app_needs(contract)["schedule"] == "0 3 * * *"
+    with pytest.raises(ValueError, match="requires a schedule"):
+        render(make_spec(app="a", workload_class="cron"))

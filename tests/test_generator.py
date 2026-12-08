@@ -169,8 +169,11 @@ def test_cron_renders_cronjob_not_deployment():
 
 
 def test_cron_without_schedule_rejected():
+    """At render, not at construction: the provisioner builds the spec from the
+    database and reads the schedule from the contract afterwards (issue #182)."""
+    spec = make_spec(app="clips-sweeper", workload_class="cron")
     with pytest.raises(ValueError, match="schedule"):
-        make_spec(app="clips-sweeper", workload_class="cron")
+        render(spec)
 
 
 def test_unknown_class_rejected():
