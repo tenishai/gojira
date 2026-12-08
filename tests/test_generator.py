@@ -66,7 +66,8 @@ GOLDEN_CASES = {
     "multiproject": make_spec(multiproject=True),
     "identity": make_spec(app="clips-vertex", identity=Identity(gcp_roles=["roles/aiplatform.user"])),
     # issue #108: a published image is copied into the install's registry, not built
-    "image": make_spec(app="clips-published", multiproject=True, published_image="ghcr.io/example/clips:1.4.0"),
+    "image": make_spec(app="clips-published", multiproject=True, published_image="ghcr.io/example/clips:1.4.0",
+                       releases="ghcr.io/example/clips"),  # issue #182: where the app page looks for newer ones
 }
 
 

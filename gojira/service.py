@@ -13,6 +13,7 @@ import tempfile
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 
 import yaml
@@ -23,7 +24,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from gojira import drift_scan
 from gojira.config import Config
 from gojira.generator import read_app_needs
-from gojira.gcp import GcloudClient, GCPClient
+from gojira.gcp import GcloudClient, GCPClient, version_key
 from gojira.github import CI_WORKFLOW, GhCLI, GitHubAppClient, GitHubClient, GitHubError
 from gojira.installations import DbInstallationResolver
 from gojira.k8s import KubectlCLI, KubectlClient, kustomize_build
@@ -777,11 +778,18 @@ def image_repository(ref: str) -> str:
     return left if not repo or "/" in tag else repo
 
 
-def _rewrite_image_line(contract: str, image: str) -> str:
+def _rewrite_image_line(contract: str, image: str, note: str = "") -> str:
+    """The `image:` line with the new reference. A trailing comment is the
+    previous writer's note about the previous image (the installer wrote
+    `# v0.4.32, pinned by stack upgrade`), so it goes, and Gojira's own
+    note stands in its place."""
     m = _IMAGE_LINE.search(contract)
     if m is None:
         raise ValueError("gojira.yaml has no image: line")
-    return contract[: m.start()] + f"{m.group(1)}{image}{m.group(3)}" + contract[m.end():]
+    rest = m.group(3)
+    rest = rest[: rest.index("#")].rstrip() if "#" in rest else rest.rstrip()
+    rest = f"{rest}   # {note}" if note else rest
+    return contract[: m.start()] + f"{m.group(1)}{image}{rest}" + contract[m.end():]
 
 
 def upgrade_image(
@@ -792,6 +800,7 @@ def upgrade_image(
     clients: ProvisionClients,
     config: Config,
     render=None,
+    backup: str | None = None,
 ) -> str:
     """One call upgrades an app deployed from `image:` (issue #178): copy the
     published image into the install's registry, write the new pin into the
@@ -806,6 +815,14 @@ def upgrade_image(
     push gets a pull request instead and the app waits in awaiting_pr; the
     cluster is left as it was, and that pull request's merge deploys as
     today. Rollback is this same call with the previous reference.
+
+    With `releases:` in the contract (issue #182) the reference may name a
+    tag the contract's repository does not hold yet: it is copied there from
+    the releases repository first, by digest, so the page's picker needs
+    nothing mirrored by hand. `backup` is the answer to the page's question
+    for an app that keeps state ("taken" or "none", recorded in the receipt);
+    None means nobody was asked, and an app with a data mount refuses that
+    from the page while the API, whose caller has its own gate, passes.
     """
     render = render or kustomize_build
     app = session.get(App, app_id)
@@ -816,7 +833,8 @@ def upgrade_image(
     repo, tag, digest = parse_image_ref(image)
     image = f"{repo}:{tag}@{digest}" if tag else f"{repo}@{digest}"
     contract = clients.github.read_file(app.repo_full_name, "gojira.yaml") or ""
-    current = read_app_needs(contract).get("published_image", "") if contract.strip() else ""
+    needs = read_app_needs(contract) if contract.strip() else {}
+    current = needs.get("published_image", "")
     if not current:
         raise ValueError(
             f"{app.name} is built from {app.repo_full_name}, not deployed from a published image: "
@@ -827,9 +845,26 @@ def upgrade_image(
             f"not the image {app.name} deploys: its contract names {image_repository(current)}, and an "
             f"upgrade is a new tag or digest of that image, not {repo}"
         )
+    mount = needs.get("data_mount")
+    if mount is not None and backup == "":
+        raise ValueError(
+            f"{app.name} keeps state on {mount.pvc}: say whether you took a backup before this "
+            "upgrade (the page asks; the API records the answer it is given)"
+        )
     env = app.environments[0]
     target_repo = f"{env.cluster.ar_repo}/{app.name}"
     tag = tag or digest[7:19]
+    releases = needs.get("releases", "")
+    if releases and clients.gcp.image_digest(repo, tag) != digest:
+        # The picker names a release the contract's repository has not seen:
+        # bring it there first, by digest, from where releases are published.
+        clients.gcp.copy_image(f"{releases}@{digest}", f"{repo}:{tag}")
+        got = clients.gcp.image_digest(repo, tag)
+        if got != digest:
+            raise ValueError(
+                f"the copy of {tag} from {releases} into {repo} resolves to {got or 'nothing'}, "
+                f"not {digest}: refusing to deploy what was not asked for"
+            )
     clients.gcp.copy_image(image, f"{target_repo}:{tag}")
     got = clients.gcp.image_digest(target_repo, tag)
     if got != digest:
@@ -843,7 +878,10 @@ def upgrade_image(
         gh = clients.github
         gh.clone(app.repo_full_name, workdir)
         contract_path = workdir / "gojira.yaml"
-        contract_path.write_text(_rewrite_image_line(contract_path.read_text(), image))
+        contract_path.write_text(_rewrite_image_line(
+            contract_path.read_text(), image,
+            note=f"{tag}, set on Gojira by {actor or 'the API'} ({datetime.now(UTC).date()})",
+        ))
         # The provisioner's own render, so the overlays and the workflow's
         # contract stamp follow the new line exactly as a setup PR would
         # carry them; nothing here is a second generator.
@@ -915,6 +953,7 @@ def upgrade_image(
     session.add(Event(app_id=app.id, type="app.upgraded", payload_json=json.dumps({
         "environment": env.name, "from": current, "to": image,
         "image": f"{target_repo}:{tag}@{digest}", "actor": actor, "committed": committed,
+        **({"backup": backup} if backup else {}),
     })))
     session.commit()
     log.info("upgrade applied for %s (%s -> %s) by %s", app.name, env.name, tag, actor or "?")
@@ -1093,6 +1132,160 @@ def app_status(session: Session, app_id: int) -> AppStatusView:
         rollback=rollback,
         upgrades=upgrades,
     )
+
+
+@dataclass
+class RunningView:
+    """What one environment runs, read from the cluster, not the repo (issue
+    #182): the first line of the app page."""
+
+    environment: str
+    image: str = ""    # the reference the workload runs, as the cluster spells it
+    tag: str = ""
+    digest: str = ""
+    ready: int = 0
+    desired: int = 0
+    since: str = ""    # when this image started rolling, as the cluster says it
+    ago: str = ""      # the same, in words ("3 days")
+    actor: str = ""    # who pressed, when Gojira's receipt names this image
+    error: str = ""    # why nothing could be read, in a sentence
+
+
+@dataclass
+class ReleaseView:
+    tag: str
+    digest: str
+    image: str         # the reference a press posts: the contract's repository at this tag
+    notes_url: str = ""
+
+
+@dataclass
+class ReleasesView:
+    """The app page's Running and Releases sections."""
+
+    running: list[RunningView] = field(default_factory=list)
+    contract_image: str = ""      # `image:` as the repo says it
+    releases: str = ""            # `releases:` as the repo says it
+    running_version: str = ""     # the version the running image spells, when it can be told
+    newer: list[ReleaseView] = field(default_factory=list)
+    latest: str = ""              # the newest release tag, running or not
+    data_mount: str = ""          # the claim an app with state keeps it on: the page asks before a roll
+    error: str = ""               # the releases could not be listed, and why
+
+
+_REF = re.compile(r"^(?P<repo>[^@:]+(?::\d+/[^@:]+)?)(?::(?P<tag>[^@]+))?(?:@(?P<digest>sha256:[0-9a-f]{64}))?$")
+
+
+def split_image_ref(ref: str) -> tuple[str, str, str]:
+    """`(repository, tag, digest)` of any image reference, each "" when absent."""
+    m = _REF.match(ref.strip())
+    if m is None:
+        return ref.strip(), "", ""
+    return m.group("repo"), m.group("tag") or "", m.group("digest") or ""
+
+
+def _ago(ts: str, now: datetime | None = None) -> str:
+    try:
+        then = datetime.fromisoformat(ts.replace("Z", "+00:00"))
+    except ValueError:
+        return ""
+    now = now or datetime.now(UTC)
+    if then.tzinfo is None:
+        then = then.replace(tzinfo=UTC)
+    seconds = max(0, int((now - then).total_seconds()))
+    for unit, size in (("day", 86400), ("hour", 3600), ("minute", 60)):
+        if seconds >= size:
+            n = seconds // size
+            return f"{n} {unit}{'s' if n != 1 else ''}"
+    return "moments"
+
+
+def _running(app: App, env: Environment, kubectl: KubectlClient, upgrades: list[dict]) -> RunningView:
+    view = RunningView(environment=env.name)
+    kind = "cronjob" if app.workload_class == "cron" else "deployment"
+    try:
+        live = kubectl.get_resource(env.namespace, kind, app.name)
+    except Exception as exc:  # a cluster that does not answer is a sentence, not a 500
+        view.error = f"could not read the cluster: {str(exc)[:200]}"
+        return view
+    if not live:
+        view.error = f"nothing named {app.name} runs in {env.namespace} on {env.cluster.name}"
+        return view
+    spec = live.get("spec", {})
+    pod = (spec.get("jobTemplate", {}).get("spec", {}).get("template", {}) if kind == "cronjob"
+           else spec.get("template", {}))
+    containers = pod.get("spec", {}).get("containers") or [{}]
+    view.image = containers[0].get("image", "")
+    _, view.tag, view.digest = split_image_ref(view.image)
+    status = live.get("status", {})
+    view.ready = int(status.get("readyReplicas") or 0)
+    view.desired = int(spec.get("replicas", 1 if kind == "deployment" else 0) or 0)
+    since = next((c.get("lastUpdateTime", "") for c in status.get("conditions", [])
+                  if c.get("type") == "Progressing"), "") or live.get("metadata", {}).get("creationTimestamp", "")
+    view.since, view.ago = since, _ago(since)
+    for u in upgrades:  # newest first; the receipt that names these bytes
+        if view.digest and (u.get("image", "").endswith(view.digest) or u.get("to", "").endswith(view.digest)):
+            view.actor = u.get("actor") or ""
+            break
+    return view
+
+
+def _notes_url(releases: str, tag: str) -> str:
+    """A GitHub release page for a ghcr.io repository; nothing elsewhere."""
+    if releases.startswith("ghcr.io/"):
+        parts = releases.split("/")
+        if len(parts) >= 3:
+            return f"https://github.com/{parts[1]}/{parts[2]}/releases/tag/{tag}"
+    return ""
+
+
+def releases_view(session: Session, app_id: int, clients: ProvisionClients) -> ReleasesView:
+    """What runs where, and what is newer (issue #182). Reads the cluster per
+    environment and the `releases:` repository once; every failure is a
+    sentence on the view, never an exception, since the page loads this
+    after the rest has rendered."""
+    app = session.get(App, app_id)
+    if app is None:
+        raise KeyError(f"app {app_id} not found")
+    upgrades = app_status(session, app_id).upgrades
+    view = ReleasesView()
+    for env in app.environments:
+        view.running.append(_running(app, env, clients.kubectl_for(env.cluster), upgrades))
+    try:
+        contract = clients.github.read_file(app.repo_full_name, "gojira.yaml") or ""
+        needs = read_app_needs(contract) if contract.strip() else {}
+    except Exception as exc:
+        view.error = f"could not read gojira.yaml from {app.repo_full_name}: {str(exc)[:200]}"
+        return view
+    view.contract_image = needs.get("published_image", "")
+    view.releases = needs.get("releases", "")
+    mount = needs.get("data_mount")
+    view.data_mount = mount.pvc if mount is not None else ""
+    if not view.contract_image or not view.releases:
+        return view
+    repo, contract_tag, _ = split_image_ref(view.contract_image)
+    try:
+        tags = [(t, d) for t, d in clients.gcp.list_tags(view.releases) if version_key(t) is not None]
+    except Exception as exc:
+        view.error = f"could not list {view.releases}: {str(exc)[:200]}"
+        return view
+    tags.sort(key=lambda td: version_key(td[0]) or (), reverse=True)
+    if tags:
+        view.latest = tags[0][0]
+    # The version that runs: the contract's own tag when it is one, else the
+    # release whose digest the cluster runs (an installer pinned by digest
+    # alone and left the version in a comment).
+    running_digests = {r.digest for r in view.running if r.digest} | {split_image_ref(view.contract_image)[2]}
+    if version_key(contract_tag) is not None:
+        view.running_version = contract_tag
+    else:
+        view.running_version = next((t for t, d in tags if d in running_digests), "")
+    floor = version_key(view.running_version) if view.running_version else None
+    view.newer = [
+        ReleaseView(tag=t, digest=d, image=f"{repo}:{t}@{d}", notes_url=_notes_url(view.releases, t))
+        for t, d in tags if floor is None or (version_key(t) or ()) > floor
+    ][:10]
+    return view
 
 
 def last_upgrade(session: Session, app_id: int) -> dict | None:

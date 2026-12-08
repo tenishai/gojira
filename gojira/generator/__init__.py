@@ -360,6 +360,8 @@ def read_app_needs(gojira_yaml_text: str) -> dict:
         needs["build_args"] = {str(k): str(v) for k, v in doc["build_args"].items() if k}
     if isinstance(doc.get("image"), str) and doc["image"].strip():
         needs["published_image"] = doc["image"].strip()
+    if isinstance(doc.get("releases"), str) and doc["releases"].strip():
+        needs["releases"] = doc["releases"].strip().rstrip("/")
     if doc.get("arch") in ARCHES:
         needs["arch"] = doc["arch"]  # said, so kept — even amd64 on an arm64 platform
     if isinstance(doc.get("node_selector"), dict):
@@ -652,6 +654,13 @@ class GeneratorSpec(BaseModel):
     # it into the install's registry under the commit's tag; everything after
     # that (digest pin, apply, rollback, promote) is the same as for a build.
     published_image: str = ""
+    # Where new versions of that image are published (issue #182): a repository
+    # in any registry Gojira can read, `ghcr.io/<owner>/<name>` or an Artifact
+    # Registry path. The app page lists its tags above the running one and a
+    # press copies the chosen one into the repository `image:` names before
+    # the upgrade. Part of the contract, so where releases come from is a
+    # reviewed change like any other.
+    releases: str = ""
 
     def build_arg_refs(self) -> list[str]:
         """Repository variables the build args reference (`${NAME}` values)."""

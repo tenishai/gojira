@@ -21,7 +21,7 @@ permissions:
   id-token: write
 
 env:
-  GOJIRA_CONTRACT: f0d2db130a7b5dcfa153769e86103b3b04d0f935999f0af38055a4b01e996f81
+  GOJIRA_CONTRACT: 98d294995bbeb66f947eedcc21b20360db3e93b0e01ed410c01fd0e1abe40e4e
 
 jobs:
   deploy-qa:

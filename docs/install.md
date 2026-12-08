@@ -306,17 +306,23 @@ sets storage limits itself. The capture PR records them too.
 - **Software you did not write**: a repo holding only `gojira.yaml` with
   `image: <registry>/<path>:<tag>` and the `k8s/base` the upstream keeps.
   Nothing is built; the generated CI copies the published image into your
-  registry and deploys it like any other app. An upgrade is one press on the
-  app's page, or `POST /api/v1/apps/{id}/image` with the new
-  `<repository>:<tag>@sha256:<digest>`: Gojira copies it into your registry,
+  registry and deploys it like any other app. Add `releases: <registry>/<path>`
+  beside it, naming where new versions are published (`ghcr.io/acme/app`, or
+  a registry of your own), and the app's page shows what each environment
+  runs and a picker of the releases above it. One press: Gojira copies the
+  release into the repository `image:` names and then into your registry,
   writes the new `image:` line into the repo itself (one commit on the default
   branch, `[skip ci]`; a pull request only where the repo's rules refuse the
   push), applies, waits for the roll, and records who pressed and from what.
-  The page shows the running image with the previous one a press away. Only a
-  new tag or digest of the image the contract already names is accepted. Your
-  deploy identity must be able to read the source registry for the first
-  deploy, and Gojira's own must for upgrades (a private Artifact Registry:
-  `roles/artifactregistry.reader`; in Gojira's own project it already has it).
+  An app that keeps state (`data_mount:`) is asked whether you took a backup
+  first, and the answer is in the receipt. The previous image stays a press
+  away. Without `releases:` the page takes a `<repository>:<tag>@sha256:<digest>`
+  by hand, as does `POST /api/v1/apps/{id}/image`; either way only a new tag
+  or digest of the image the contract already names is accepted. Your deploy
+  identity must be able to read the source registry for the first deploy, and
+  Gojira's own must read the `releases:` registry (a public one needs nothing;
+  a private Artifact Registry: `roles/artifactregistry.reader`; in Gojira's
+  own project it already has it).
 - **Files beside the image** (`bundle_image: <registry>/<path>:<tag>`): an
   OCI image mounted read-only at `/bundle` as an image volume, so a change
   to those files is a publish and a restart, not a build. Needs Kubernetes

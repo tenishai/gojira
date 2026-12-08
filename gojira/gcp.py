@@ -185,6 +185,28 @@ class GCPClient(ABC):
         at deploy time."""
         ...
 
+    @abstractmethod
+    def list_tags(self, repository: str) -> list[tuple[str, str]]:
+        """Every `(tag, digest)` the registry holds for a repository, or the
+        newest ones where listing them all costs a call per tag. The app
+        page's release picker (issue #182) reads a contract's `releases:`
+        repository through this and keeps the tags above the running one."""
+        ...
+
+
+# How many release tags list_tags asks a non-Google registry about: a digest
+# there is a call per tag, and a picker shows the newest few anyway.
+RELEASE_TAGS = 20
+_VERSION = re.compile(r"v?(\d+(?:\.\d+)*)")
+
+
+def version_key(tag: str) -> tuple[int, ...] | None:
+    """The version a tag spells (`v0.4.33`, `1.2`, `3`), as a tuple that sorts,
+    or None for a tag that is not one (`latest`, a commit sha, `v1.2.0-rc1`):
+    only plain versions are offered as releases."""
+    m = _VERSION.fullmatch(tag.strip())
+    return tuple(int(x) for x in m.group(1).split(".")) if m else None
+
 
 class GcloudClient(GCPClient):
     """gcloud-backed GCPClient. Each method maps to one or two gcloud commands."""
@@ -430,6 +452,34 @@ class GcloudClient(GCPClient):
             if len(parts) == 2 and parts[0] == tag:
                 return parts[1]
         return None
+    def list_tags(self, repository: str) -> list[tuple[str, str]]:
+        host = repository.split("/", 1)[0]
+        if host.endswith((".pkg.dev", "gcr.io")):
+            # One call: Artifact Registry lists every tag with its digest.
+            result = self._run([
+                self._gcloud, "artifacts", "docker", "tags", "list", repository,
+                "--format=value(tag,version)",
+            ])
+            if result.returncode != 0:
+                raise GCPError(f"tags list {repository} failed: {result.stderr}")
+            rows = [line.split() for line in result.stdout.splitlines()]
+            return [(r[0], r[1]) for r in rows if len(r) == 2]
+        # Any other registry: crane lists the tags, and a digest is a call per
+        # tag, so only the version-like tags are asked about, newest first,
+        # and no more than RELEASE_TAGS of them. A public registry needs no
+        # login; a private one would be logged into like copy_image's hosts.
+        result = self._run([self._crane, "ls", repository])
+        if result.returncode != 0:
+            raise GCPError(f"crane ls {repository} failed: {result.stderr or result.stdout}")
+        tags = [t for t in result.stdout.split() if version_key(t) is not None]
+        tags.sort(key=version_key, reverse=True)  # type: ignore[arg-type]
+        out: list[tuple[str, str]] = []
+        for tag in tags[:RELEASE_TAGS]:
+            got = self._run([self._crane, "digest", f"{repository}:{tag}"])
+            if got.returncode == 0 and got.stdout.strip():
+                out.append((tag, got.stdout.strip()))
+        return out
+
     def get_gke_credentials(self, project: str, location: str, cluster: str, access: str = "dns") -> str:
         # "dns": the pipeline has already ensured DNS access (ensure_cluster_dns_access);
         # the default endpoint form writes a private IP that is unreachable off-VPC

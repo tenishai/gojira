@@ -4,6 +4,7 @@
 app: clips-published
 class: web
 image: ghcr.io/example/clips:1.4.0   # a published image, copied into the install's registry; nothing is built here
+releases: ghcr.io/example/clips   # where new versions of that image are published; the app page offers them
 environments:
   - name: dev
     cluster: dev-cluster

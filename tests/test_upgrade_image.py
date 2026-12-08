@@ -271,7 +271,11 @@ def test_the_page_has_the_form_the_banner_and_the_way_back(tmp_path, monkeypatch
     monkeypatch.setattr(svc, "kustomize_build", lambda overlay: [{"kind": "Deployment", "metadata": {"name": "a"}}])
     web, app_id = _web(tmp_path, _clients(DeployRepoGitHub(), FakeGCPClient()))
     page = web.get(f"/apps/{app_id}").text
-    assert "Upgrade to a published image" in page and 'action="/apps/%d/image"' % app_id in page
+    # the page loads Running after itself; a contract without releases: keeps the typed reference there
+    assert f'hx-get="/apps/{app_id}/running"' in page
+    partial = web.get(f"/apps/{app_id}/running").text
+    assert "does not say where new versions are published" in partial
+    assert 'action="/apps/%d/image"' % app_id in partial and 'name="image"' in partial
     r = web.post(f"/apps/{app_id}/image", data={"image": f"ghcr.io/acme/a:1.1.0@{NEW}"}, follow_redirects=True)
     assert r.status_code == 200 and "now runs 1.1.0" in r.text.replace("&#39;", "'")
     assert f"ghcr.io/acme/a:1.1.0@{NEW}" in r.text and "Roll back to the previous image" in r.text
