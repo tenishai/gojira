@@ -6,15 +6,19 @@
   {% if error %}<div class="card err">{{ error }}</div>{% endif %}
   {% if notice %}<div class="card">{{ notice }}</div>{% endif %}
 
-  <h2>Environments</h2>
-  <table>
-    <thead><tr><th>Env</th><th>Cluster</th><th>Project</th><th>Namespace</th></tr></thead>
-    <tbody>
-      {% for e in v.environments %}
-      <tr><td>{{ e.name }}</td><td>{{ e.cluster.name }}</td><td class="mono">{{ e.cluster.gcp_project }}</td><td class="mono">{{ e.namespace }}</td></tr>
-      {% endfor %}
-    </tbody>
-  </table>
+  {# What runs and what is newer (issue #182): read from the cluster and the
+     releases registry after the page is up, so neither can hold it. #}
+  <div id="running" hx-get="/apps/{{ v.app.id }}/running" hx-trigger="load" hx-swap="outerHTML">
+    <h2>Running</h2>
+    <table>
+      <thead><tr><th>Env</th><th>Cluster</th><th>Project</th><th>Namespace</th><th>Runs</th></tr></thead>
+      <tbody>
+        {% for e in v.environments %}
+        <tr><td>{{ e.name }}</td><td>{{ e.cluster.name }}</td><td class="mono">{{ e.cluster.gcp_project }}</td><td class="mono">{{ e.namespace }}</td><td class="muted">reading the cluster…</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
 
   <h2>Provisioning</h2>
   {% include "_status.html" %}
@@ -46,17 +50,6 @@
     {% endif %}
   </div>
   {% endif %}
-  <div class="card">
-    <form method="post" action="/apps/{{ v.app.id }}/image">
-      <label>Upgrade to a published image
-        <input type="text" name="image" placeholder="registry/path:tag@sha256:…" style="width:100%;font-family:monospace">
-      </label>
-      <p class="muted">For an app deployed from <code>image:</code>: a new tag and digest of the same
-        image. Gojira copies it into this install's registry, writes the pin into the repo, applies and
-        waits for the roll. Built-from-source apps release with a push to their default branch.</p>
-      <button type="submit">Upgrade to</button>
-    </form>
-  </div>
   {% for u in v.upgrades[1:] %}
   <div class="card">
     <p><span class="mono">{{ u.to }}</span> {% if u.actor %}by {{ u.actor }}{% endif %}

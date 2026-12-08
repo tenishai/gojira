@@ -40,6 +40,18 @@ class FakeGCPClient(GCPClient):
         self.calls.append(f"image_digest:{image}:{tag}")
         return self.image_digests.get(f"{image}:{tag}")
 
+    # list_tags: the tags of a repository, from image_digests ("repo:tag" ->
+    # digest); list_error raises instead (a registry that cannot be read)
+    list_error: Exception | None = None
+
+    def list_tags(self, repository):
+        self.calls.append(f"list_tags:{repository}")
+        if self.list_error is not None:
+            raise self.list_error
+        prefix = repository + ":"
+        return [(k[len(prefix):], v) for k, v in self.image_digests.items()
+                if k.startswith(prefix) and "/" not in k[len(prefix):]]
+
     # copy_image: raises copy_error when set; else the target holds the
     # source's digest (copied_digest overrides it, to script a wrong copy)
     copy_error: Exception | None = None

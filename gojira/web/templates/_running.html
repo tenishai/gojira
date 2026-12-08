@@ -1,0 +1,80 @@
+{# The app page's first screen (issue #182): what each environment runs, read
+   from the cluster, and the releases above it from the contract's releases:
+   repository. Replaces the placeholder table once loaded. #}
+<div id="running">
+  <h2>Running</h2>
+  <table>
+    <thead><tr><th>Env</th><th>Cluster</th><th>Namespace</th><th>Runs</th><th>Pods</th><th>Since</th></tr></thead>
+    <tbody>
+      {% for e in v.environments %}{% set run = r.running[loop.index0] %}
+      <tr>
+        <td>{{ e.name }}</td><td>{{ e.cluster.name }}</td><td class="mono">{{ e.namespace }}</td>
+        {% if run.error %}
+        <td colspan="3" class="muted">{{ run.error }}</td>
+        {% else %}
+        <td class="mono" title="{{ run.image }}">{% if run.tag %}{{ run.tag }}{% endif %}{% if run.digest %} <span class="muted">{{ run.digest[:19] }}…</span>{% endif %}{% if not run.tag and not run.digest %}{{ run.image }}{% endif %}</td>
+        <td>{% if run.desired %}{{ run.ready }} of {{ run.desired }} ready{% else %}<span class="muted">—</span>{% endif %}</td>
+        <td>{% if run.ago %}{{ run.ago }}{% if run.actor %}, pressed by {{ run.actor }}{% endif %}{% else %}<span class="muted">—</span>{% endif %}</td>
+        {% endif %}
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+
+  {% if v.app.status == "active" %}
+  <h2>Releases</h2>
+  <div class="card">
+    {% if r.error and not r.releases %}
+    <p class="err">{{ r.error }}</p>
+    {% elif not r.contract_image %}
+    <p>{{ v.app.name }} is built from <span class="mono">{{ v.app.repo_full_name }}</span>: a push to its default
+      branch is its release. <a href="/apps/{{ v.app.id }}?history=1">Recent deploys</a> are below, each a press from
+      running again.</p>
+    {% elif r.error %}
+    <p class="err">{{ r.error }}</p>
+    {% elif not r.releases %}
+    <p>{{ v.app.name }} deploys <span class="mono">{{ r.contract_image }}</span>. Its <span class="mono">gojira.yaml</span>
+      does not say where new versions are published, so Gojira cannot list them: add
+      <span class="mono">releases: &lt;registry&gt;/&lt;path&gt;</span> beside <span class="mono">image:</span> (for
+      <span class="mono">ghcr.io/acme/app</span> that is the line itself) and this becomes a picker. Until then, a
+      reference by hand:</p>
+    <form method="post" action="/apps/{{ v.app.id }}/image">
+      <input type="text" name="image" placeholder="registry/path:tag@sha256:…" style="width:100%;font-family:monospace">
+      {% if r.data_mount %}
+      <p style="margin:12px 0 0">{{ v.app.name }} keeps state on <span class="mono">{{ r.data_mount }}</span>. Before it rolls:</p>
+      <button type="submit" name="backup" value="taken">Upgrade, I took a backup</button>
+      <button type="submit" name="backup" value="none" style="background:#6b7280">Upgrade without one</button>
+      {% else %}
+      <button type="submit">Upgrade to</button>
+      {% endif %}
+    </form>
+    {% elif not r.newer %}
+    <p>{{ v.app.name }} runs {% if r.running_version %}<strong>{{ r.running_version }}</strong>, the newest release in{% else %}the newest release in{% endif %}
+      <span class="mono">{{ r.releases }}</span>{% if r.latest and not r.running_version %} ({{ r.latest }}){% endif %}. Nothing to upgrade to.</p>
+    {% else %}
+    <form method="post" action="/apps/{{ v.app.id }}/image">
+      <p style="margin:0 0 10px">
+        {% if r.running_version %}{{ v.app.name }} runs <strong>{{ r.running_version }}</strong>; {{ r.newer | length }} newer release{{ 's' if r.newer | length != 1 }} in
+        {% else %}Gojira could not tell which release {{ v.app.name }} runs; the releases in{% endif %}
+        <span class="mono">{{ r.releases }}</span>:</p>
+      <select name="image">
+        {% for rel in r.newer %}
+        <option value="{{ rel.image }}">{{ rel.tag }} · {{ rel.digest[:19] }}…</option>
+        {% endfor %}
+      </select>
+      <p class="muted" style="margin:8px 0 0">One press: Gojira copies the release into this install's registry, writes the
+        new <span class="mono">image:</span> line into <span class="mono">{{ v.app.repo_full_name }}</span> as itself, applies with the digest
+        pinned, waits for the roll and records who pressed. The previous image stays a press away below.
+        {% for rel in r.newer if rel.notes_url %}{% if loop.first %}Notes: {% endif %}<a href="{{ rel.notes_url }}">{{ rel.tag }} ↗</a>{% if not loop.last %} · {% endif %}{% endfor %}</p>
+      {% if r.data_mount %}
+      <p style="margin:12px 0 0">{{ v.app.name }} keeps state on <span class="mono">{{ r.data_mount }}</span>. Before it rolls:</p>
+      <button type="submit" name="backup" value="taken">Upgrade, I took a backup</button>
+      <button type="submit" name="backup" value="none" style="background:#6b7280">Upgrade without one</button>
+      {% else %}
+      <button type="submit">Upgrade to</button>
+      {% endif %}
+    </form>
+    {% endif %}
+  </div>
+  {% endif %}
+</div>

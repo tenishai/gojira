@@ -6,6 +6,9 @@ class: {{ spec.workload_class }}
 {% if spec.published_image %}
 image: {{ spec.published_image }}   # a published image, copied into the install's registry; nothing is built here
 {% endif %}
+{% if spec.releases %}
+releases: {{ spec.releases }}   # where new versions of that image are published; the app page offers them
+{% endif %}
 environments:
 {% for env in spec.environments %}
   - name: {{ env.name }}

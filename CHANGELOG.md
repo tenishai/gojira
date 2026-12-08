@@ -6,6 +6,25 @@ All notable changes to Gojira are documented here. The format loosely follows
 
 ## [Unreleased]
 
+### Added
+
+- **The app page says what runs and offers what is newer** (#182, first
+  slice). It opens with one line per environment read from the cluster: the
+  image and tag, pods ready of desired, how long, and who pressed when Gojira's
+  receipt names it. A new contract key, `releases: <registry>/<path>`, says
+  where an `image:` app's new versions are published; the page lists the
+  releases above the running one (plain version tags, newest first, with the
+  GitHub release notes for a ghcr.io repository) and "Upgrade to" is a picker
+  and a button. A press copies the chosen release from `releases:` into the
+  repository `image:` names, checks the digest, and takes the one-call path
+  from v1.5.0. An app with `data_mount:` is asked whether a backup was taken
+  before it rolls, and the answer is in the receipt (`backup` on the
+  `app.upgraded` event and on `POST /api/v1/apps/{id}/image`).
+  `GET /api/v1/apps/{id}/releases` answers the same for an installer. Without
+  `releases:` the page says what line to add and keeps the reference by hand.
+  The `image:` line Gojira writes now carries its own note (`# <tag>, set on
+  Gojira by <who> (<date>)`) in place of the previous writer's.
+
 ## [v1.5.0] - 2026-12-08
 
 ### Upgrading

@@ -706,6 +706,12 @@ def _refuse_image_with_build_args(spec) -> None:
             "not built, so the build args would be ignored. Drop build_args (and the "
             "Dockerfile, if any), or drop image: to build this repo."
         )
+    if spec.releases and not spec.published_image:
+        raise ValueError(
+            "gojira.yaml names releases: without image:, but releases: says where new "
+            "versions of a published image come from, and this repo is built, not copied. "
+            "Add image: <repository>:<tag>@sha256:<digest>, or drop releases:."
+        )
 
 
 def _refuse_cluster_scoped_base(base_dir, files: dict[str, str]) -> None:

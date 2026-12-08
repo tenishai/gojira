@@ -281,20 +281,32 @@ def create_app(
             f"/apps/{app_id}?history=1&notice={quote(msg)}", status_code=303
         )
 
+    @app.get("/apps/{app_id}/running", response_class=HTMLResponse)
+    def app_running_partial(app_id: int, request: Request, session: Session = Depends(get_session)):
+        # What runs and what is newer (issue #182), loaded after the page so a
+        # slow cluster or registry never holds it; every failure is a sentence.
+        view = service.app_status(session, app_id)
+        rel = service.releases_view(session, app_id, request.app.state.clients)
+        return TEMPLATES.TemplateResponse(request, "_running.html", {"v": view, "r": rel})
+
     @app.post("/apps/{app_id}/image")
     def upgrade_image(
         app_id: int,
         request: Request,
         image: str = Form(""),
+        backup: str = Form(""),
         session: Session = Depends(get_session),
     ):
         # The person's twin of POST /api/v1/apps/{id}/image (issue #178): one
         # press upgrades an app deployed from `image:`, and the same press
-        # with the previous reference is its rollback.
+        # with the previous reference is its rollback. `backup` is the page's
+        # answer for an app that keeps state; "" means it was not answered,
+        # which such an app refuses (issue #182).
         try:
             msg = service.upgrade_image(
                 session, app_id, image=image, actor=identity_from(request),
                 clients=request.app.state.clients, config=request.app.state.config,
+                backup=backup if backup in ("taken", "none") else "",
             )
         except Exception as exc:
             log.warning("upgrade failed for app %s: %s", app_id, exc)
@@ -726,6 +738,23 @@ def create_app(
 
     class ImageIn(BaseModel):
         image: str
+        backup: str = ""  # "taken" or "none" for an app that keeps state; recorded in the receipt
+
+    @app.get("/api/v1/apps/{app_id}/releases")
+    def api_releases(app_id: int, request: Request, session: Session = Depends(get_session)):
+        # What runs and what the contract's `releases:` repository holds above
+        # it (issue #182): the picker's data, for an installer or a script.
+        if err := auth.api_token_error(request, request.app.state.config.auth):
+            return err
+        if session.get(models.App, app_id) is None:
+            return JSONResponse({"error": "not found"}, status_code=404)
+        r = service.releases_view(session, app_id, request.app.state.clients)
+        return JSONResponse({
+            "image": r.contract_image, "releases": r.releases, "running_version": r.running_version,
+            "latest": r.latest, "data_mount": r.data_mount, "error": r.error,
+            "running": [vars(x) for x in r.running],
+            "newer": [vars(x) for x in r.newer],
+        })
 
     @app.post("/api/v1/apps/{app_id}/image")
     def api_upgrade_image(
@@ -745,10 +774,14 @@ def create_app(
         app_obj = session.get(models.App, app_id)
         if app_obj is None:
             return JSONResponse({"error": "not found"}, status_code=404)
+        if body.backup not in ("", "taken", "none"):
+            return JSONResponse({"error": f"backup must be 'taken' or 'none' (got {body.backup!r}); "
+                                 "leave it out when the caller has its own backup gate"}, status_code=422)
         try:
             msg = service.upgrade_image(
                 session, app_id, image=body.image, actor="api token",
                 clients=request.app.state.clients, config=request.app.state.config,
+                backup=body.backup or None,
             )
         except ValueError as exc:
             return JSONResponse({"error": str(exc)}, status_code=422)

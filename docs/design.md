@@ -125,6 +125,7 @@ keeps the author's file byte-for-byte, comments included (finding #84).
 app: clips-api
 class: web
 # image: ghcr.io/example/clips-api:1.4.0   # deploy this published image; nothing is built (see below)
+# releases: ghcr.io/example/clips-api      # where its new versions are published; the app page offers them
 cluster: my-dev-cluster          # a Gojira-registered cluster; omit for the install's default per environment
 namespace: clips
 environments: [dev, qa, prod]
@@ -212,6 +213,21 @@ accepted: images are built on release and an install copies. The deploy
 identity must be able to read the source registry; a private Artifact
 Registry needs it granted `roles/artifactregistry.reader` there, which the
 platform does not do across projects.
+
+`releases:` (issue #182, 2026-12-08) is where that image's new versions are
+published, a repository in any registry Gojira can read. The app page reads
+what each environment runs from the cluster, lists the releases above it
+(plain version tags only, newest first; the running version is the
+contract's tag, or the release whose digest the contract pins) and offers
+them as a picker, so an upgrade is a press and not a reference typed from a
+registry page. A press copies the release from `releases:` into the
+repository `image:` names, checks the digest it got, and continues as above.
+It is a contract key because it decides what the page will offer: changing
+where releases come from is a reviewed change, and the same-repository rule
+still holds for what the press deploys. An app with `data_mount:` is asked
+whether a backup was taken before it rolls; the answer rides in the receipt.
+The installer that used to mirror and pin from a laptop now writes
+`releases:` once and makes the same call.
 
 Nothing of the *install* is written into the repo. The generated workflows
 read the registry, the deploy identity and the cluster coordinates of every

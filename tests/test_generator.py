@@ -66,7 +66,8 @@ GOLDEN_CASES = {
     "multiproject": make_spec(multiproject=True),
     "identity": make_spec(app="clips-vertex", identity=Identity(gcp_roles=["roles/aiplatform.user"])),
     # issue #108: a published image is copied into the install's registry, not built
-    "image": make_spec(app="clips-published", multiproject=True, published_image="ghcr.io/example/clips:1.4.0"),
+    "image": make_spec(app="clips-published", multiproject=True, published_image="ghcr.io/example/clips:1.4.0",
+                       releases="ghcr.io/example/clips"),  # issue #182: where the app page looks for newer ones
 }
 
 
@@ -168,8 +169,11 @@ def test_cron_renders_cronjob_not_deployment():
 
 
 def test_cron_without_schedule_rejected():
+    """At render, not at construction: the provisioner builds the spec from the
+    database and reads the schedule from the contract afterwards (issue #182)."""
+    spec = make_spec(app="clips-sweeper", workload_class="cron")
     with pytest.raises(ValueError, match="schedule"):
-        make_spec(app="clips-sweeper", workload_class="cron")
+        render(spec)
 
 
 def test_unknown_class_rejected():
