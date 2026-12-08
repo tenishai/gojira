@@ -16,6 +16,7 @@ semantics.
 import logging
 import re
 from abc import ABC, abstractmethod
+from concurrent.futures import ThreadPoolExecutor
 
 from gojira.shell import CommandRunner
 
@@ -195,17 +196,24 @@ class GCPClient(ABC):
 
 
 # How many release tags list_tags asks a non-Google registry about: a digest
-# there is a call per tag, and a picker shows the newest few anyway.
+# there is a call per tag (made in parallel), and a picker shows the newest
+# few anyway.
 RELEASE_TAGS = 20
+DIGEST_WORKERS = 8
 _VERSION = re.compile(r"v?(\d+(?:\.\d+)*)")
 
 
 def version_key(tag: str) -> tuple[int, ...] | None:
-    """The version a tag spells (`v0.4.33`, `1.2`, `3`), as a tuple that sorts,
+    """The version a tag spells (`v0.4.33`, `1.2`, `v3`), as a tuple that sorts,
     or None for a tag that is not one (`latest`, a commit sha, `v1.2.0-rc1`):
-    only plain versions are offered as releases."""
-    m = _VERSION.fullmatch(tag.strip())
-    return tuple(int(x) for x in m.group(1).split(".")) if m else None
+    only plain versions are offered as releases. A version carries a `v` or a
+    dot: a bare run of digits is a commit sha that happens to have no letters
+    (`3361944`), and one of those sorted above every real release once."""
+    tag = tag.strip()
+    m = _VERSION.fullmatch(tag)
+    if not m or not (tag.startswith("v") or "." in tag):
+        return None
+    return tuple(int(x) for x in m.group(1).split("."))
 
 
 class GcloudClient(GCPClient):
@@ -466,19 +474,24 @@ class GcloudClient(GCPClient):
             return [(r[0], r[1]) for r in rows if len(r) == 2]
         # Any other registry: crane lists the tags, and a digest is a call per
         # tag, so only the version-like tags are asked about, newest first,
-        # and no more than RELEASE_TAGS of them. A public registry needs no
-        # login; a private one would be logged into like copy_image's hosts.
+        # no more than RELEASE_TAGS of them, and in parallel: one after another
+        # the page took fourteen seconds to say what runs. A public registry
+        # needs no login; a private one would be logged into like copy_image's
+        # hosts.
         result = self._run([self._crane, "ls", repository])
         if result.returncode != 0:
             raise GCPError(f"crane ls {repository} failed: {result.stderr or result.stdout}")
         tags = [t for t in result.stdout.split() if version_key(t) is not None]
         tags.sort(key=version_key, reverse=True)  # type: ignore[arg-type]
-        out: list[tuple[str, str]] = []
-        for tag in tags[:RELEASE_TAGS]:
+        tags = tags[:RELEASE_TAGS]
+
+        def digest(tag: str) -> str:
             got = self._run([self._crane, "digest", f"{repository}:{tag}"])
-            if got.returncode == 0 and got.stdout.strip():
-                out.append((tag, got.stdout.strip()))
-        return out
+            return got.stdout.strip() if got.returncode == 0 else ""
+
+        with ThreadPoolExecutor(max_workers=DIGEST_WORKERS) as pool:
+            digests = list(pool.map(digest, tags))
+        return [(tag, d) for tag, d in zip(tags, digests, strict=True) if d]
 
     def get_gke_credentials(self, project: str, location: str, cluster: str, access: str = "dns") -> str:
         # "dns": the pipeline has already ensured DNS access (ensure_cluster_dns_access);
