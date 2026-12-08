@@ -6,6 +6,17 @@ All notable changes to Gojira are documented here. The format loosely follows
 
 ## [Unreleased]
 
+### Changed
+
+- **The release notes are the CHANGELOG entry, and nobody moves a heading by
+  hand.** `make release` publishes the GitHub release with CHANGELOG.md's entry
+  for the version (the `## [vX.Y.Z]` section when one exists, else
+  `## [Unreleased]` as it stands) above GitHub's generated list of pull
+  requests. When the notes came from `[Unreleased]`, the script then moves that
+  section under the version heading on `chore/changelog-vX.Y.Z` and opens the
+  pull request for it; the release does not wait for that merge. Before this,
+  RELEASING step 1 was a pull request a person made before every tag.
+
 ### Added
 
 - **The app page says what runs and offers what is newer** (#182, first

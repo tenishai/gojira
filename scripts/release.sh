@@ -14,10 +14,13 @@
 # the tag build gojira:vX.Y.Z@sha256:<digest> (scripts/bootstrap.sh names the
 # image after the nearest tag; the package inside reports the same version).
 #
-# CHANGELOG.md's [Unreleased] section is moved under the version in the last
-# pull request before the release (RELEASING.md). It is not what gates the tag:
-# a release whose CHANGELOG still says [Unreleased] is warned about, and the
-# move follows in a one-line pull request.
+# The release notes are CHANGELOG.md's entry for the version: the `## [vX.Y.Z]`
+# section when a pull request already moved it there, else the `## [Unreleased]`
+# section as it stands, with GitHub's generated list of pull requests under it.
+# When the notes came from [Unreleased], the script then moves that section
+# under the version heading on a branch and opens the pull request for it, so
+# the file catches up without anyone typing; merging it is not what the release
+# waits for. Nothing here pushes to main.
 set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$REPO_ROOT"
@@ -54,11 +57,51 @@ ci="$(gh run list --commit "$head" --workflow ci.yaml --json status,conclusion \
   exit 2
 }
 
-if [ -f CHANGELOG.md ] && ! grep -q "^## \[$VERSION\]" CHANGELOG.md; then
-  echo "warning: CHANGELOG.md has no '## [$VERSION]' heading; the release notes come from GitHub. Move [Unreleased] under it in a follow-up pull request." >&2
+# The notes: one CHANGELOG section, by heading. Blank means "nothing written".
+changelog_section() {  # $1 = the heading text, e.g. "## [v1.6.0]" or "## [Unreleased]"
+  [ -f CHANGELOG.md ] || return 0
+  awk -v h="$1" 'index($0, h) == 1 { p = 1; next } /^## \[/ { if (p) exit } p' CHANGELOG.md
+}
+notes_from="$VERSION"
+notes="$(changelog_section "## [$VERSION]")"
+if [ -z "$(printf '%s' "$notes" | tr -d '[:space:]')" ]; then
+  notes_from="Unreleased"
+  notes="$(changelog_section "## [Unreleased]")"
+fi
+notes_file="$(mktemp)"
+trap 'rm -f "$notes_file"' EXIT
+if [ -n "$(printf '%s' "$notes" | tr -d '[:space:]')" ]; then
+  printf '%s\n' "$notes" > "$notes_file"
+else
+  echo "warning: CHANGELOG.md has nothing under '## [$VERSION]' or '## [Unreleased]'; the release notes are GitHub's generated list only" >&2
+  notes_from=""
 fi
 
 git tag -a "$VERSION" -m "Gojira $VERSION"
 git push --quiet origin "$VERSION"
-gh release create "$VERSION" --title "Gojira $VERSION" --generate-notes
+if [ -n "$notes_from" ]; then
+  # The CHANGELOG entry first, GitHub's generated list of pull requests after it.
+  gh release create "$VERSION" --title "Gojira $VERSION" --notes-file "$notes_file" --generate-notes
+else
+  gh release create "$VERSION" --title "Gojira $VERSION" --generate-notes
+fi
 echo "released $VERSION — the tag runs pypi.yml; installs that check out $VERSION build gojira:$VERSION@sha256:<digest>"
+
+if [ "$notes_from" = "Unreleased" ]; then
+  # The file catches up with the tag: [Unreleased] becomes this version, on a
+  # branch, as a pull request. main takes pull requests only (the ruleset), so
+  # this is as far as a script goes; the release is done whether or not it
+  # merges today.
+  changelog_branch="chore/changelog-$VERSION"
+  today="$(date -u +%Y-%m-%d)"
+  awk -v v="$VERSION" -v d="$today" '{ print } $0 == "## [Unreleased]" { print ""; print "## [" v "] - " d }' \
+    CHANGELOG.md > "$notes_file.changelog" && mv "$notes_file.changelog" CHANGELOG.md
+  git checkout --quiet -b "$changelog_branch"
+  git add CHANGELOG.md
+  git commit --quiet -s -m "CHANGELOG: $VERSION" -m "The [Unreleased] entry becomes $VERSION; opened by scripts/release.sh after the tag. The release notes already carry it."
+  git push --quiet -u origin "$changelog_branch"
+  pr_url="$(gh pr create --title "CHANGELOG: $VERSION" --base main --head "$changelog_branch" \
+    --body "Opened by scripts/release.sh after tagging $VERSION: the [Unreleased] entry moves under its version heading. The release notes already carry the text; merge whenever." 2>/dev/null || true)"
+  git checkout --quiet main
+  echo "CHANGELOG: [Unreleased] moved under $VERSION on $changelog_branch${pr_url:+ — $pr_url}; merge it whenever"
+fi
