@@ -6,6 +6,16 @@ All notable changes to Gojira are documented here. The format loosely follows
 
 ## [Unreleased]
 
+## [v1.5.0] - 2026-12-08
+
+### Upgrading
+
+- Nothing changes for an install on SQLite: with no `gojira-database` Secret the
+  pod reads the same file on `/data` as before.
+- The image now carries `crane`: the one-call upgrade of an app deployed from
+  `image:` (#178) needs this version installed, on every Gojira a stack installer
+  presses; an older Gojira still takes the installer's pin pull request.
+
 ### Added
 
 - **An upgrade is one call to Gojira** (#178, first increment). For an app
@@ -25,25 +35,6 @@ All notable changes to Gojira are documented here. The format loosely follows
   rules refuse the push gets a pull request and the app waits in
   `awaiting_pr` with the cluster untouched; a roll that does not finish says
   so and names the way back.
-
-### Changed
-
-- **`render()` and `GeneratorSpec` are a declared stable surface.** A deploy
-  target outside this repo (tenishai/agora#74: a `kubernetes` target that
-  applies what `render` returns) builds on `gojira.generator.render(GeneratorSpec)
-  -> dict[str, str]` and on `GeneratorSpec`; the module and ARCHITECTURE.md now
-  say so, and a change to either gets a CHANGELOG line, a removal a deprecation
-  first. The observe contract's helpers in `gojira.steps` are public names:
-  `observe_job`, `observe_job_name` (were `_observe_job`, `_observe_job_name`)
-  beside `OBSERVE_SUMMARY_PREFIX`.
-
-### Upgrading
-
-- Nothing changes for an install on SQLite: with no `gojira-database` Secret the
-  pod reads the same file on `/data` as before.
-
-### Added
-
 - **A `web` pod pauses before it stops.** The `web` and `heavy` classes render
   a 10-second `preStop` sleep and a grace period of 40 seconds: behind a load
   balancer that sends to pods directly, a pod is told to stop before it leaves
@@ -65,6 +56,14 @@ All notable changes to Gojira are documented here. The format loosely follows
 
 ### Changed
 
+- **`render()` and `GeneratorSpec` are a declared stable surface.** A deploy
+  target outside this repo (tenishai/agora#74: a `kubernetes` target that
+  applies what `render` returns) builds on `gojira.generator.render(GeneratorSpec)
+  -> dict[str, str]` and on `GeneratorSpec`; the module and ARCHITECTURE.md now
+  say so, and a change to either gets a CHANGELOG line, a removal a deprecation
+  first. The observe contract's helpers in `gojira.steps` are public names:
+  `observe_job`, `observe_job_name` (were `_observe_job`, `_observe_job_name`)
+  beside `OBSERVE_SUMMARY_PREFIX`.
 - **A release is a tag, not a pull request.** The version comes from the nearest
   `v*` tag at build time (`pyproject.toml` declares it dynamic; setuptools-scm
   reads git), so nothing on `main` names a number and `make release
