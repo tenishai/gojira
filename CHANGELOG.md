@@ -16,6 +16,16 @@ All notable changes to Gojira are documented here. The format loosely follows
   section under the version heading on `chore/changelog-vX.Y.Z` and opens the
   pull request for it; the release does not wait for that merge. Before this,
   RELEASING step 1 was a pull request a person made before every tag.
+
+### Fixed
+
+- A commit-sha tag with no letters in it (`3361944` beside `v0.4.33` on ghcr)
+  read as a version and sat above every real release: the first Releases card
+  on a production app offered "Upgrade to 3361944" with a notes link to
+  nowhere. A version now carries a `v` or a dot; a bare run of digits is a sha.
+- The Releases card asked a non-Google registry for its digests one tag at a
+  time and took fourteen seconds to say what runs; the lookups run in parallel.
+
 ## [v1.6.0] - 2026-12-08
 
 ### Upgrading

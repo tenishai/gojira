@@ -89,8 +89,10 @@ def test_releases_without_image_is_refused_in_a_sentence():
 # --- listing a registry -------------------------------------------------------
 
 @pytest.mark.parametrize("tag,key", [
-    ("v0.4.33", (0, 4, 33)), ("1.2", (1, 2)), ("3", (3,)), ("v1.2.0-rc1", None),
+    ("v0.4.33", (0, 4, 33)), ("1.2", (1, 2)), ("v3", (3,)), ("v1.2.0-rc1", None),
     ("latest", None), ("0b426c6", None), ("4ca3bdc54830", None), ("", None),
+    ("3361944", None),   # a commit sha with no letters in it is not a version 3,361,944
+    ("3", None),
 ])
 def test_only_a_plain_version_is_a_release(tag, key):
     assert version_key(tag) == key
@@ -124,6 +126,15 @@ def test_another_registry_is_listed_by_crane_newest_versions_first_and_capped():
     assert all(t.startswith("v0.4.") for t, _ in got)      # latest, a sha, an rc: never asked about
     assert runner.calls[0] == ["crane", "ls", "ghcr.io/tenishai/bab"]
     assert sum(1 for c in runner.calls if c[1] == "digest") == 20
+
+
+def test_a_sha_made_of_digits_is_never_offered_above_the_real_releases():
+    # ghcr.io/tenishai/bab carried 3361944 beside v0.4.33: the first page on prod
+    # offered "Upgrade to 3361944" with a notes link to nowhere.
+    runner = _ByVerb({"ls": CommandResult(0, "v0.4.32 v0.4.33 3361944 fb7ac4d", "")})
+    got = GcloudClient(runner=runner).list_tags("ghcr.io/tenishai/bab")
+    assert [t for t, _ in got] == ["v0.4.33", "v0.4.32"]
+    assert not any("3361944" in c[-1] for c in runner.calls if c[1] == "digest")
 
 
 def test_a_registry_that_cannot_be_read_is_an_error_not_a_guess():
