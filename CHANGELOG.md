@@ -6,6 +6,18 @@ All notable changes to Gojira are documented here. The format loosely follows
 
 ## [Unreleased]
 
+### Fixed
+
+- **The first live "Upgrade to" press crashed before copying anything.**
+  `GcloudClient.copy_image` read a runner attribute the constructor never set
+  (`'GcloudClient' object has no attribute '_runner'`), and every test reached
+  it through the fake client, so the real one first ran on an operator's press.
+  The method now uses the client's runner, and tests drive the real client
+  through a fake runner: one `crane auth login` per Google registry host with
+  this process's token on stdin, then the copy, and a failed copy raises with
+  crane's words. Nothing had happened on the cluster or in the deploy repo when
+  it crashed: the copy is the first step of an upgrade.
+
 ### Changed
 
 - **The release notes are the CHANGELOG entry, and nobody moves a heading by
