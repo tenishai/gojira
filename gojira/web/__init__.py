@@ -51,6 +51,7 @@ def create_app(
     metrics.install(app)
     tracing.install(app)
     app.state.session_factory = session_factory
+    app.state.upgrade_threads = {}  # app id -> the thread a page press started (tests join it)
     app.state.config = config or Config()
     app.state.clients = clients or ProvisionClients.real(
         config=app.state.config, session_factory=session_factory
@@ -306,16 +307,21 @@ def create_app(
         # press upgrades an app deployed from `image:`, and the same press
         # with the previous reference is its rollback. `backup` is the page's
         # answer for an app that keeps state; "" means it was not answered,
-        # which such an app refuses (issue #182).
+        # which such an app refuses (issue #182). The refusals come back at
+        # once; the upgrade itself outlives a front door's request timeout
+        # (#190: the first live press finished behind a load balancer's error
+        # page), so it runs in a thread and the Running card follows it.
+        answer = backup if backup in ("taken", "none") else ""
         try:
-            msg = service.upgrade_image(
-                session, app_id, image=image, actor=identity_from(request),
-                clients=request.app.state.clients, config=request.app.state.config,
-                backup=backup if backup in ("taken", "none") else "",
-            )
+            plan = service.upgrade_plan(session, app_id, image, request.app.state.clients, backup=answer)
         except Exception as exc:
-            log.warning("upgrade failed for app %s: %s", app_id, exc)
+            log.warning("upgrade refused for app %s: %s", app_id, exc)
             return RedirectResponse(f"/apps/{app_id}?error={quote(str(exc)[:300])}", status_code=303)
+        request.app.state.upgrade_threads[app_id] = service.start_upgrade(
+            request.app.state.session_factory, app_id, image=plan.image, actor=identity_from(request),
+            clients=request.app.state.clients, config=request.app.state.config, backup=answer,
+        )
+        msg = f"Upgrading to {plan.tag}: the Running card follows the press until it settles"
         return RedirectResponse(f"/apps/{app_id}?notice={quote(msg)}", status_code=303)
 
     @app.post("/apps/{app_id}/revert-pr")

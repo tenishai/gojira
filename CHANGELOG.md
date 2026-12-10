@@ -17,6 +17,15 @@ All notable changes to Gojira are documented here. The format loosely follows
   this process's token on stdin, then the copy, and a failed copy raises with
   crane's words. Nothing had happened on the cluster or in the deploy repo when
   it crashed: the copy is the first step of an upgrade.
+- **The page's press no longer runs inside the request.** The first live
+  press on dev succeeded behind the front door's own error page: the load
+  balancer gives a request thirty seconds and a press takes as long as the
+  roll. `POST /apps/{id}/image` now answers at once (the refusals still come
+  back on the spot, from `service.upgrade_plan`) and the upgrade runs in a
+  thread with its own session, recorded as `app.upgrade_started`; the app
+  page's Running card polls until `app.upgraded`, `app.upgrade_failed` or
+  `app.upgrade_pr_opened` settles it, and says so when a press has been silent
+  for twenty minutes. The API route is unchanged: a machine waits on it.
 
 ### Changed
 

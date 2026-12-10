@@ -268,7 +268,9 @@ def test_the_page_offers_the_newer_releases_and_nothing_is_typed(tmp_path, monke
     assert 'type="text" name="image"' not in partial        # a picker, not a text box
     assert "https://github.com/acme/a/releases/tag/1.2.0" in partial
     r = web.post(f"/apps/{app_id}/image", data={"image": f"{MIRROR}:1.2.0@{NEWER}"}, follow_redirects=True)
-    assert r.status_code == 200 and "now runs 1.2.0" in r.text
+    assert r.status_code == 200 and "Upgrading to 1.2.0" in r.text
+    web.app.state.upgrade_threads[app_id].join(10)  # the press runs in a thread (#190)
+    assert f"{MIRROR}:1.2.0@{NEWER}" in web.get(f"/apps/{app_id}").text
 
 
 def test_the_page_asks_an_app_with_state_and_records_the_answer(tmp_path, monkeypatch):
@@ -279,10 +281,11 @@ def test_the_page_asks_an_app_with_state_and_records_the_answer(tmp_path, monkey
     assert "keeps state on <span class=\"mono\">a-data</span>" in partial
     assert 'name="backup" value="taken"' in partial and 'name="backup" value="none"' in partial
     r = web.post(f"/apps/{app_id}/image", data={"image": f"{MIRROR}:1.1.0@{NEW}"}, follow_redirects=True)
-    assert "keeps state on a-data" in r.text and "now runs" not in r.text
+    assert "keeps state on a-data" in r.text and "Upgrading to" not in r.text
     r = web.post(f"/apps/{app_id}/image", data={"image": f"{MIRROR}:1.1.0@{NEW}", "backup": "taken"},
                  follow_redirects=True)
-    assert "now runs 1.1.0" in r.text
+    assert "Upgrading to 1.1.0" in r.text
+    web.app.state.upgrade_threads[app_id].join(10)
     got = web.get(f"/api/v1/apps/{app_id}", headers={"Authorization": "Bearer t"}).json()
     assert got["upgrade"]["backup"] == "taken"
 
