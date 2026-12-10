@@ -309,3 +309,34 @@ def test_a_deleted_provider_is_restored_and_a_new_one_created():
     GcloudClient(runner=runner).create_wif_provider("p", "gojira", "github", "acme")
     assert runner.verbs() == ["describe", "create-oidc"]
     assert "--attribute-condition=assertion.repository_owner == 'acme'" in runner.calls[1]
+
+
+def test_copy_image_logs_into_artifact_registry_and_copies_with_crane():
+    """Production bug (2026-12-09): the first upgrade pressed on a live install
+    failed with "'GcloudClient' object has no attribute '_runner'". Every test
+    of an upgrade used a fake GCP client, so the real copy had never run. This
+    one runs the real client over a fake command runner: one login per Artifact
+    Registry host, with the token on stdin and never in the arguments, then the
+    copy. A public source needs no login."""
+    runner = FakeRunner(CommandResult(0, "ya29.token\n", ""))
+    client = GcloudClient(runner=runner)
+
+    client.copy_image("ghcr.io/acme/a@sha256:" + "a" * 64, "us-docker.pkg.dev/p/apps/a:1.1.0")
+
+    commands = [args for args, _ in runner.calls]
+    assert commands[0][1:] == ["auth", "print-access-token"]
+    assert commands[1] == ["crane", "auth", "login", "us-docker.pkg.dev", "-u", "oauth2accesstoken", "--password-stdin"]
+    assert runner.calls[1][1] == "ya29.token\n" and not any("ya29" in " ".join(args) for args in commands)
+    assert commands[2] == ["crane", "copy", "ghcr.io/acme/a@sha256:" + "a" * 64, "us-docker.pkg.dev/p/apps/a:1.1.0"]
+    assert len(commands) == 3
+
+
+def test_copy_image_says_what_crane_said_when_the_copy_fails():
+    runner = FakeRunner(CommandResult(1, "", "MANIFEST_UNKNOWN"))
+    client = GcloudClient(runner=runner)
+    try:
+        client.copy_image("ghcr.io/acme/a:1.1.0", "ghcr.io/acme/mirror:1.1.0")
+    except GCPError as exc:
+        assert "MANIFEST_UNKNOWN" in str(exc)
+    else:
+        raise AssertionError("a failed copy must raise")

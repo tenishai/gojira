@@ -227,13 +227,13 @@ class GcloudClient(GCPClient):
         token = self._exec("auth", "print-access-token")
         hosts = {ref.split("/", 1)[0] for ref in (source, target)}
         for host in sorted(h for h in hosts if h.endswith((".pkg.dev", "gcr.io"))):
-            result = self._runner.run(
+            result = self._run(
                 [self._crane, "auth", "login", host, "-u", "oauth2accesstoken", "--password-stdin"],
                 stdin=token,
             )
             if result.returncode != 0:
                 raise GCPError(f"crane auth login {host} failed: {result.stderr or result.stdout}")
-        result = self._runner.run([self._crane, "copy", source, target])
+        result = self._run([self._crane, "copy", source, target])
         if result.returncode != 0:
             raise GCPError(f"crane copy {source} -> {target} failed: {result.stderr or result.stdout}")
 

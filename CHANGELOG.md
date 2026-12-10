@@ -6,6 +6,15 @@ All notable changes to Gojira are documented here. The format loosely follows
 
 ## [Unreleased]
 
+### Fixed
+
+- **An upgrade pressed on an app's page copies the image.** The first press on a live
+  install failed with `'GcloudClient' object has no attribute '_runner'`: the copy named a
+  field the client never had, and every test of an upgrade used a fake client, so the real
+  copy had never run. Nothing was written: the deploy repository and the cluster were as
+  before. The copy now runs through the client's own runner, and two tests run it for real
+  over a fake command runner.
+
 ## [v1.6.1] - 2026-12-08
 
 ### Changed
