@@ -28,6 +28,7 @@ test:
 
 lint:
 	env -u PYTHONPATH $(VENV)/bin/ruff check gojira tests
+	env -u PYTHONPATH $(VENV)/bin/mypy gojira
 
 check: lint test
 

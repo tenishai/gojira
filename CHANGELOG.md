@@ -18,6 +18,15 @@ All notable changes to Gojira are documented here. The format loosely follows
   crane's words. Nothing had happened on the cluster or in the deploy repo when
   it crashed: the copy is the first step of an upgrade.
 
+### Changed
+
+- **`make check` and CI run mypy over the package.** mypy named the two lines
+  above in seconds; nothing in the suite could. The thirty-one findings it had
+  on main are cleared (one untyped `ProvisionContext.spec`, a handful of
+  Optionals read without a check, form fields typed as files) and a new test
+  walks every CLI-backed client to refuse a method that reads an attribute its
+  class never sets.
+
 ## [v1.6.1] - 2026-12-08
 
 ### Changed

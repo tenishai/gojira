@@ -1,7 +1,7 @@
 ---
 card: repo-card:gojira
-updated: 2026-12-06
-anchor: pyproject.toml sha=d792a4252e827f5a5de4b06692268fb35dd8ce6b
+updated: 2026-12-09
+anchor: pyproject.toml sha=0b73351735c99c029534334b1930c39bfc736a47
 anchor: gojira/web/__main__.py sha=0aaa920c9cc2a9f82f65d9477eafc654a0a038d5
 ---
 # gojira — repo card
@@ -61,7 +61,7 @@ the `/metrics` RED-series names noto's web profile scrapes (see observe-noto car
 Python import dependency on any sibling repo.
 HEALTH: 476 test functions across 38 files under tests/ (`make test` / `pytest -q`,
 `pythonpath=["."]` in pyproject.toml so `tests.fakes` resolves under bare `pytest`).
-CI (.github/workflows/ci.yaml): three jobs, on `vars.CI_RUNNER` when set (fork PRs always on ubuntu-latest) — `test` (ruff + pytest, py3.12), `scripts`
+CI (.github/workflows/ci.yaml): three jobs, on `vars.CI_RUNNER` when set (fork PRs always on ubuntu-latest) — `test` (ruff + mypy + pytest, py3.12), `scripts`
 (bash -n on scripts/*.sh, `scripts/check_arch_cards.py`, `kubectl kustomize deploy/` and `deploy/ingress/` must render —
 guards against the install path and deploy/ drifting apart, per tests/test_deploy_contract.py),
 `terraform` (init + validate). tenishai repos have no branch protection; CI reports, never

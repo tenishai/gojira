@@ -26,6 +26,7 @@ releases; the CHANGELOG says when they do.
 import hashlib
 import json
 import logging
+from typing import Any
 import re
 import shlex
 
@@ -880,7 +881,8 @@ def preserve_patches(
             key = (p.get("target"), p.get("patch"))
             if key in have_inline or key in seen_inline:
                 continue
-            target = p.get("target") if isinstance(p.get("target"), dict) else {}
+            raw_target = p.get("target")
+            target: dict = raw_target if isinstance(raw_target, dict) else {}
             kind, name = target.get("kind"), target.get("name")
             if keep_target is not None and kind and name and not keep_target(str(kind), str(name)):
                 continue
@@ -1194,7 +1196,7 @@ def render(spec: GeneratorSpec) -> dict[str, str]:
     # class's: the app knows how slow its own health check is).
     probes = {}
     for name, p in cls.probes.items():
-        update = {}
+        update: dict[str, Any] = {}
         if spec.health and p.type == "http":
             update["path"] = spec.health
         if spec.health_timeout_seconds is not None:

@@ -85,9 +85,9 @@ class GCPClient(ABC):
     @abstractmethod
     def wif_provider_exists(self, project: str, pool: str, provider: str) -> bool: ...
 
+    @abstractmethod
     def wif_provider_condition(self, project: str, pool: str, provider: str) -> str:
         """The provider's attribute condition, verbatim ("" when none)."""
-        ...
 
     def set_wif_provider_owners(
         self, project: str, pool: str, provider: str, owners: list[str]

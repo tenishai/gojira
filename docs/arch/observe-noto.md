@@ -1,7 +1,7 @@
 ---
 card: arch-card:gojira-observe-noto
-updated: 2026-12-08
-anchor: gojira/steps.py sha=1c2595ce034d41de3f5afbde8e273a5f150b1b7e
+updated: 2026-12-09
+anchor: gojira/steps.py sha=5333127e01f0977133c173e2c83ede568a263890
 anchor: gojira/web/metrics.py sha=77176d6ce0984db7bfb1f165a59f5299cd19b2a1
 ---
 # observe-noto — the cross-repo contract with sibling repo noto (named argus until 2026-10-12)
@@ -62,3 +62,4 @@ CHANGE 2026-10-15: generate_artifacts refuses a contract that names both `image:
 CHANGE 2026-10-23: observe defaults follow the rename — namespace `noto`, service account `noto-observe`, Job name `noto-observe-*`; GOJIRA_OBSERVE_CLUSTERS entries may carry `name=namespace/service_account` so an install whose platform still lives in `argus` names it; the wire names ARGUS_ENV / ARGUS_SUMMARY are unchanged.
 CHANGE 2026-12-07: `observe_job`, `observe_job_name` and `OBSERVE_SUMMARY_PREFIX` are public names (agora#74): a deploy target outside this repo builds the same Job and reads the same summary line.
 CHANGE 2026-12-08: the contract gains `releases:` beside `image:` (#182); the refusal in `generate_artifacts` covers it. Nothing on the observe wire changes.
+CHANGE 2026-12-09: mypy runs in `make check` and CI (#190). Per-env steps read the checkout through `_workdir(ctx)` beside `_env(ctx)` (the observe step did `ctx.workdir / ...` on an Optional); `MergeSetupPr.apply` raises when no setup PR is recorded; `ProvisionContext.spec` is typed as the `GeneratorSpec` it holds. No behaviour change on a healthy run.

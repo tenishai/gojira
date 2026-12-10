@@ -390,6 +390,8 @@ def _sizing_views(session: Session, app_id: int) -> list[SizingView]:
             .order_by(UsageProfileRow.reported_at.desc())
             .limit(1)
         )
+        if latest is None:
+            continue
         usage = []
         for resource, blob in (("cpu", latest.cpu_json), ("memory", latest.memory_json)):
             u = json.loads(blob)
@@ -560,14 +562,14 @@ def delete_app(
         # operator's.
         envs_by_name = {e.name: e for e in app.environments}
         for env_name, binding in ident.get("cluster_bindings", []):
-            env = envs_by_name.get(env_name)
-            if env is None:
+            bound = envs_by_name.get(env_name)
+            if bound is None:
                 continue
             try:
-                kubectl_for(env.cluster).delete_cluster_role_binding(binding)
+                kubectl_for(bound.cluster).delete_cluster_role_binding(binding)
                 bindings_removed += 1
             except Exception as exc:
-                log.warning("could not delete ClusterRoleBinding %s on %s: %s", binding, env.cluster.name, exc)
+                log.warning("could not delete ClusterRoleBinding %s on %s: %s", binding, bound.cluster.name, exc)
                 failures.append(str(exc))
 
         # GrantPromoteSourceReader (steps.py) grants a cross-project reader binding

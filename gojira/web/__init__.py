@@ -186,8 +186,13 @@ def create_app(
     @app.post("/connect")
     async def connect(request: Request, session: Session = Depends(get_session)):
         form = await request.form()
+
+        def field(key: str) -> str:
+            value = form.get(key)
+            return value.strip() if isinstance(value, str) else ""
+
         # repo: dropdown choice, overridden by a manual entry if the operator typed one
-        repo = (form.get("repo_manual") or "").strip() or (form.get("repo_select") or "").strip()
+        repo = field("repo_manual") or field("repo_select")
         if not repo:
             return RedirectResponse("/connect?error=pick+a+repo", status_code=303)
         existing = service.app_by_repo(session, repo)
@@ -196,18 +201,18 @@ def create_app(
         if not service.repo_can_be_deployed(request.app.state.clients.github, repo):
             msg = f"{repo} {service.NOT_DEPLOYABLE}"
             return RedirectResponse(f"/connect?error={msg}", status_code=303)
-        name = (form.get("name") or "").strip()
+        name = field("name")
         if not name:
             return RedirectResponse("/connect?error=app+name+is+required", status_code=303)
         env_names = request.app.state.config.defaults.environments
         env_map: dict[str, tuple[int, str]] = {}
         for env in env_names:
-            cluster_id = form.get(f"cluster_{env}")
+            cluster_id = field(f"cluster_{env}")
             if not cluster_id:
                 continue  # no cluster picked → skip this environment
             # blank namespace defaults to the app name, so a picked cluster is
             # never silently dropped just because the namespace was left empty
-            namespace = (form.get(f"namespace_{env}") or "").strip() or name
+            namespace = field(f"namespace_{env}") or name
             env_map[env] = (int(cluster_id), namespace)
         if not env_map:
             return RedirectResponse("/connect?error=map+at+least+one+environment", status_code=303)
@@ -222,7 +227,7 @@ def create_app(
             session,
             name=name,
             repo_full_name=repo,
-            workload_class=form["workload_class"],
+            workload_class=field("workload_class"),
             env_map=env_map,
             installation_id=installation_id,
         )
