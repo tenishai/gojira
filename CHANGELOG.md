@@ -16,7 +16,8 @@ All notable changes to Gojira are documented here. The format loosely follows
   through a fake runner: one `crane auth login` per Google registry host with
   this process's token on stdin, then the copy, and a failed copy raises with
   crane's words. Nothing had happened on the cluster or in the deploy repo when
-  it crashed: the copy is the first step of an upgrade.
+  it crashed: the copy is the first step of an upgrade. Found and fixed the
+  same way, independently and first, in #189.
 - **The page's press no longer runs inside the request.** The first live
   press on dev succeeded behind the front door's own error page: the load
   balancer gives a request thirty seconds and a press takes as long as the
