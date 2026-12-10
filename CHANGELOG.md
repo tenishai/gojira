@@ -6,6 +6,8 @@ All notable changes to Gojira are documented here. The format loosely follows
 
 ## [Unreleased]
 
+## [v1.6.2] - 2026-12-10
+
 ### Fixed
 
 - **The first live "Upgrade to" press crashed before copying anything.**
