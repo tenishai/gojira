@@ -19,9 +19,10 @@
 #   0. preflight                  (scripts/preflight.sh --fix: tools, project,
 #                                  cluster DNS access, App id + pem)
 #   1. cluster credentials        (gcloud get-credentials)
-#   2. build + push the image     (Cloud Build — works from ARM machines too;
-#                                  named after the nearest release tag, pinned
-#                                  by digest)
+#   2. the image                  (a checkout at a release tag copies the
+#                                  published image, scripts/image.sh; anything
+#                                  else builds on Cloud Build, named after the
+#                                  nearest release tag; pinned by digest either way)
 #   3. namespace + Gojira secret  (App id + pem you supply; webhook secret and
 #                                  API token minted here, preserved on rerun)
 #      + gojira-install ConfigMap (the optional knobs, as pod env — the
@@ -78,42 +79,39 @@ esac
 gcloud container clusters get-credentials "$CLUSTER" --region "$REGION" --project "$PROJECT" \
   ${ENDPOINT_FLAG:-}
 
-step "2/5 build + push image via Cloud Build (avoids the ARM/amd64 trap)"
-gcloud services enable cloudbuild.googleapis.com --project "$PROJECT" --quiet
-# The image is named after the checkout — the nearest release tag (v1.2.0),
-# or that tag plus the distance and commit between releases
-# (v1.2.0-3-gc21f2ce21f21), or the bare commit before any tag exists — and
-# the pod runs it by digest (step 4). A tag says which build a person meant;
-# the digest is the receipt — the rule Gojira applies to every app it deploys
-# (#37), applied to Gojira itself (prod ran a bare ":dev" for two months,
-# 2026-11-13). ":dev" stays as a floating alias of the latest build for
+step "2/5 the image: a published release copied in, or a build"
+# The pod runs the image by digest (step 4): a tag says which build a person
+# meant, the digest is the receipt — the rule Gojira applies to every app it
+# deploys (#37), applied to Gojira itself (prod ran a bare ":dev" for two
+# months, 2026-11-13). ":dev" stays as a floating alias of the latest for
 # anything that reads it. Releases are cut with `make release VERSION=vX.Y.Z`
-# (scripts/release.sh); tags are fetched here so a clone that predates them
-# still names its build after one, and so the package inside the image, which
-# reads its version from the same tags at build time (issue #169), agrees with
-# the image's name. Untracked files do not make a tree dirty: gojira.env and
-# the operator's notes live beside the checkout.
-git -C "$REPO_ROOT" fetch --quiet --tags origin 2>/dev/null || true
-IMAGE_TAG="$(git -C "$REPO_ROOT" describe --tags --always --abbrev=12 --dirty="-dirty-$(date -u +%H%M%S)" 2>/dev/null \
-  || date -u +%Y%m%d%H%M%S)"
-# A project that has never built before answers PERMISSION_DENIED — to its own
-# owner — for about a minute after the API is enabled, while Google grants the
-# build service its identity (first install into a fresh project, 2026-09-29).
-# Wait and retry that one error; any other failure is the build's own.
-BUILD_LOG="$(mktemp)"
-for attempt in 1 2 3; do
-  if gcloud builds submit --tag "${AR_PATH}/gojira:${IMAGE_TAG}" --project "$PROJECT" "$REPO_ROOT" \
-      2>&1 | tee "$BUILD_LOG"; then
-    break
-  fi
-  if [ "$attempt" = 3 ] || ! grep -q PERMISSION_DENIED "$BUILD_LOG"; then
-    rm -f "$BUILD_LOG"
-    echo "error: Cloud Build failed" >&2; exit 1
-  fi
-  echo "Cloud Build is not ready in this project yet — waiting 45s (attempt $attempt of 3)"
-  sleep 45
-done
-rm -f "$BUILD_LOG"
+# (scripts/release.sh); the tag publishes ghcr.io/tenishai/gojira:vX.Y.Z
+# (release.yml), and a checkout at that tag copies it (scripts/image.sh) rather
+# than building: minutes, and the same bytes every install of the release runs.
+# A checkout between releases, with changes, or at a tag not yet published
+# builds on Cloud Build, named after the checkout — the nearest release tag
+# plus the distance and commit (v1.2.0-3-gc21f2ce21f21), or the bare commit
+# before any tag exists; the package inside reads its version from the same
+# tags at build time (issue #169), so the two agree. Tags are fetched first so
+# a clone that predates them still names its build after one. Untracked files
+# do not make a tree dirty: gojira.env and the operator's notes live beside the
+# checkout. GOJIRA_IMAGE_SOURCE=build forces the build.
+. "$REPO_ROOT/scripts/image.sh"
+RELEASES="${GOJIRA_RELEASES:-ghcr.io/tenishai/gojira}"
+read -r IMAGE_SOURCE IMAGE_TAG IMAGE_WHY <<<"$(gojira_image_source "$REPO_ROOT" "$RELEASES")"
+if [ "$IMAGE_SOURCE" = copy ]; then
+  PUBLISHED_DIGEST="$IMAGE_WHY"
+  echo "image: copying ${RELEASES}:${IMAGE_TAG}@${PUBLISHED_DIGEST} (the published release; no build)"
+  # crane, as the pod's own copy_image does: the registry host logged into
+  # with this account's token, the public source needs none.
+  gcloud auth print-access-token --project "$PROJECT" 2>/dev/null \
+    | crane auth login "${REGION}-docker.pkg.dev" -u oauth2accesstoken --password-stdin >/dev/null
+  crane copy "${RELEASES}:${IMAGE_TAG}@${PUBLISHED_DIGEST}" "${AR_PATH}/gojira:${IMAGE_TAG}"
+else
+  echo "image: building on Cloud Build — ${IMAGE_WHY}"
+  gcloud services enable cloudbuild.googleapis.com --project "$PROJECT" --quiet
+  cloud_build_image
+fi
 gcloud artifacts docker tags add "${AR_PATH}/gojira:${IMAGE_TAG}" "${AR_PATH}/gojira:dev" \
   --project "$PROJECT" --quiet
 # `tags list` is pure Artifact Registry (describe pays Container Analysis's
@@ -121,8 +119,12 @@ gcloud artifacts docker tags add "${AR_PATH}/gojira:${IMAGE_TAG}" "${AR_PATH}/go
 IMAGE_DIGEST="$(gcloud artifacts docker tags list "${AR_PATH}/gojira" --filter="tag:${IMAGE_TAG}" \
   --format='value(tag,version)' --project "$PROJECT" 2>/dev/null | awk -v t="$IMAGE_TAG" '$1==t{print $2; exit}')"
 [ -n "$IMAGE_DIGEST" ] || { echo "error: the registry holds no digest for ${AR_PATH}/gojira:${IMAGE_TAG}" >&2; exit 1; }
+if [ "${IMAGE_SOURCE:-build}" = copy ] && [ "$IMAGE_DIGEST" != "${PUBLISHED_DIGEST:-}" ]; then
+  echo "error: the copy of ${IMAGE_TAG} reads back as ${IMAGE_DIGEST}, not the published ${PUBLISHED_DIGEST}" >&2; exit 1
+fi
 IMAGE_REF="${AR_PATH}/gojira:${IMAGE_TAG}@${IMAGE_DIGEST}"
-echo "built ${IMAGE_REF}"
+IMAGE_WORD=built; [ "${IMAGE_SOURCE:-build}" = copy ] && IMAGE_WORD=copied
+echo "${IMAGE_WORD} ${IMAGE_REF}"
 
 step "3/5 namespace + Gojira secret"
 kubectl create namespace gojira --dry-run=client -o yaml | kubectl apply -f -
@@ -150,6 +152,7 @@ fi
 kubectl -n gojira create configmap gojira-install \
   --from-literal=GOJIRA_AUTH_ENABLED="$AUTH_ENABLED" \
   --from-literal=GOJIRA_VERSION="$IMAGE_TAG" \
+  --from-literal=GOJIRA_RELEASES="${GOJIRA_RELEASES:-}" \
   --from-literal=GOJIRA_ALLOWED_DOMAIN="${GOJIRA_ALLOWED_DOMAIN:-}" \
   --from-literal=GOJIRA_ALLOWED_EMAILS="${GOJIRA_ALLOWED_EMAILS:-}" \
   --from-literal=GOJIRA_NAMESPACE_LABELS="${GOJIRA_NAMESPACE_LABELS:-}" \

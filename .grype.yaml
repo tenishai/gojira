@@ -1,0 +1,55 @@
+# What the release scan (.github/workflows/release.yml) does not block on, each
+# with its reason and the change that removes it. Ignored matches are dropped
+# from the printed table, so this file is the record of what the published
+# image knowingly carries. Every rule names one finding in one binary; a new
+# finding in the same binary still fails the scan.
+#
+# Two binaries carry Go-library findings Gojira cannot fix by itself:
+#
+# kubectl, as Google's apt package ships it at Cloud SDK 595.0.0 (the
+# Dockerfile's GCLOUD_VERSION pin): one dispatcher plus one binary per
+# Kubernetes minor, 1.32 to 1.37, under /usr/lib/google-cloud-sdk/bin/, on
+# golang.org/x/net 0.55 to 0.57 and golang.org/x/text 0.37. Each is a client
+# that talks to a cluster Gojira names. Removed by bumping GCLOUD_VERSION to a
+# release whose kubectl is built on x/net >= 0.60.0 and x/text >= 0.39.0.
+#
+# crane v0.22.1 (/usr/local/bin/crane), the newest go-containerregistry release
+# as of 2026-12-10, built on Go 1.26.6 and klauspost/compress 1.19.2. A client
+# that copies an image Gojira names between registries Gojira names. Removed by
+# bumping the crane pin in the Dockerfile to a release built on Go >= 1.26.9
+# and klauspost/compress >= 1.20.2.
+ignore:
+  - vulnerability: GO-2026-5026
+    package: {type: go-module, location: "/usr/lib/google-cloud-sdk/bin/kubectl*"}
+  - vulnerability: GO-2026-5970
+    package: {type: go-module, location: "/usr/lib/google-cloud-sdk/bin/kubectl*"}
+  - vulnerability: GO-2026-6603
+    package: {type: go-module, location: "/usr/lib/google-cloud-sdk/bin/kubectl*"}
+  - vulnerability: GO-2026-6610
+    package: {type: go-module, location: "/usr/lib/google-cloud-sdk/bin/kubectl*"}
+  - vulnerability: GO-2026-6611
+    package: {type: go-module, location: "/usr/lib/google-cloud-sdk/bin/kubectl*"}
+  - vulnerability: GO-2026-6612
+    package: {type: go-module, location: "/usr/lib/google-cloud-sdk/bin/kubectl*"}
+  - vulnerability: GO-2026-6617
+    package: {type: go-module, location: "/usr/lib/google-cloud-sdk/bin/kubectl*"}
+  - vulnerability: GO-2026-6603
+    package: {type: go-module, location: "/usr/local/bin/crane"}
+  - vulnerability: GO-2026-6605
+    package: {type: go-module, location: "/usr/local/bin/crane"}
+  - vulnerability: GO-2026-6607
+    package: {type: go-module, location: "/usr/local/bin/crane"}
+  - vulnerability: GO-2026-6608
+    package: {type: go-module, location: "/usr/local/bin/crane"}
+  - vulnerability: GO-2026-6610
+    package: {type: go-module, location: "/usr/local/bin/crane"}
+  - vulnerability: GO-2026-6611
+    package: {type: go-module, location: "/usr/local/bin/crane"}
+  - vulnerability: GO-2026-6612
+    package: {type: go-module, location: "/usr/local/bin/crane"}
+  - vulnerability: GO-2026-6613
+    package: {type: go-module, location: "/usr/local/bin/crane"}
+  - vulnerability: GO-2026-6617
+    package: {type: go-module, location: "/usr/local/bin/crane"}
+  - vulnerability: GO-2026-6865
+    package: {type: go-module, location: "/usr/local/bin/crane"}

@@ -1,8 +1,8 @@
 ---
 card: arch-card:gojira-auth
-updated: 2026-11-23
+updated: 2026-12-10
 anchor: gojira/web/auth.py sha=a1241f6cfab86d6380710dc2c8a3085cd6b5e5e5
-anchor: gojira/config.py sha=1c20c267d727140b6613cae1e4fd0960baa5773b
+anchor: gojira/config.py sha=4dda4c5555f047b60f455d8f52469bb2dbaca723
 ---
 # auth — three independent front-door mechanisms
 
@@ -52,3 +52,5 @@ CHANGE 2026-10-13: build_args may reference a repository variable as ${NAME}; CI
 CHANGE 2026-10-23: config.py — ObserveClusterConfig defaults are noto/noto-observe; the GOJIRA_OBSERVE_CLUSTERS string accepts name=namespace/service_account (auth untouched).
 
 CHANGE 2026-11-13: config.py — Config.version (GOJIRA_VERSION, set by bootstrap from the checkout's nearest release tag) names the running build; /healthz carries it and stays identity-exempt, the footer shows it. Auth untouched.
+
+CHANGE 2026-12-10: config.py — Config.releases (GOJIRA_RELEASES, default ghcr.io/tenishai/gojira) names where Gojira's own release images are published; the Clusters page's card and `POST /gojira/upgrade` (and its /api/v1 twin, bearer-gated like the rest) read it (#178). Auth untouched.

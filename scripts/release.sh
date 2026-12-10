@@ -85,7 +85,7 @@ if [ -n "$notes_from" ]; then
 else
   gh release create "$VERSION" --title "Gojira $VERSION" --generate-notes
 fi
-echo "released $VERSION — the tag runs pypi.yml; installs that check out $VERSION build gojira:$VERSION@sha256:<digest>"
+echo "released $VERSION — the tag runs pypi.yml and release.yml: ghcr.io/tenishai/gojira:$VERSION is the image installs copy, and the Clusters page offers it"
 
 if [ "$notes_from" = "Unreleased" ]; then
   # The file catches up with the tag: [Unreleased] becomes this version, on a

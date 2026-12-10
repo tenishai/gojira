@@ -167,3 +167,46 @@ def test_pypi_refuses_a_tag_that_is_not_on_main(tmp_path, tag_main, ok):
         env={"PATH": os.environ["PATH"], "GITHUB_REF_NAME": "v1.2.3"},
     )
     assert (proc.returncode == 0) is ok, proc.stdout + proc.stderr
+
+
+RELEASE = WORKFLOW.parent / "release.yml"
+
+
+def _release():
+    return yaml.safe_load(RELEASE.read_text())
+
+
+def test_release_actions_are_pinned_to_a_commit_sha():
+    pinned = re.compile(r"^[\w.-]+/[\w./-]+@[0-9a-f]{40}$")
+    unpinned = [
+        step["uses"]
+        for job in _release()["jobs"].values()
+        for step in job.get("steps", [])
+        if "uses" in step and not pinned.match(step["uses"])
+    ]
+    assert not unpinned, f"pin these: {unpinned}"
+
+
+def test_release_publishes_the_image_only_from_a_tag():
+    """release.yml's header promises, pinned (issue #178): a branch run builds,
+    checks and scans both architectures and pushes nothing; a tag publishes
+    ghcr.io/<repo>:<tag> for amd64 and arm64 with the digest on the release."""
+    doc = _release()
+    triggers = doc.get("on", doc.get(True))  # PyYAML reads a bare `on` as True
+    assert triggers["push"] == {"tags": ["v*"]} and "workflow_dispatch" in triggers
+    assert "Dockerfile" in triggers["pull_request"]["paths"], "a Dockerfile change gets its dry run before merge"
+    assert doc["permissions"] == {"contents": "read"}
+    jobs = doc["jobs"]
+    writers = [n for n, j in jobs.items() if j.get("permissions", {}).get("packages") == "write"]
+    assert writers == ["release"], "only the release job may push to ghcr"
+    assert jobs["arm64"]["runs-on"] == "ubuntu-24.04-arm", "arm64 is proved natively, not under qemu"
+    assert jobs["release"]["needs"] == ["arm64"]
+    pushes = [s for s in jobs["release"]["steps"] if str(s.get("with", {}).get("push", "")).lower() == "true"]
+    assert len(pushes) == 1
+    push = pushes[0]
+    assert "steps.version.outputs.publish == 'true'" in push["if"]
+    assert push["with"]["platforms"] == "linux/amd64,linux/arm64"
+    assert "${{ env.IMAGE }}:${{ steps.version.outputs.tag }}" in push["with"]["tags"]
+    assert doc["env"]["IMAGE"] == "ghcr.io/${{ github.repository }}"
+    checks = [s for s in jobs["release"]["steps"] if "reports the tagged version" in s.get("name", "")]
+    assert checks and 'version("tenish-gojira")' in checks[0]["run"]
