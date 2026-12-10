@@ -36,6 +36,18 @@ All notable changes to Gojira are documented here. The format loosely follows
   `GET /api/v1/gojira` carries the card for a machine (the stack UI's row) and
   `POST /api/v1/gojira/upgrade {version}` is the press, both bearer-gated.
 
+### Changed
+
+- **The image pins everything it carries.** The Dockerfile already named the
+  Python base and uv by digest and crane by release and checksum; the Google
+  Cloud CLI, kubectl and the GKE auth plugin came from apt at whatever version
+  the day had. They are now pinned to one Cloud SDK release (`GCLOUD_VERSION`,
+  595.0.0), so two builds of one commit carry the same binaries, and
+  `.grype.yaml` can name what the release scan waives and why: today the Go
+  library findings in Google's kubectl builds and in crane v0.22.1, each
+  removed by bumping that one pin when upstream rebuilds. The Python base moved
+  to 3.12.16 for CVE-2026-115557.
+
 ### Upgrading
 
 - The Role that lets Gojira patch its own Deployment is new in `deploy/`: the
