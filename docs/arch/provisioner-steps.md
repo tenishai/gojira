@@ -1,7 +1,7 @@
 ---
 card: arch-card:gojira-provisioner-steps
-updated: 2026-12-08
-anchor: gojira/steps.py sha=1c2595ce034d41de3f5afbde8e273a5f150b1b7e
+updated: 2026-12-09
+anchor: gojira/steps.py sha=5333127e01f0977133c173e2c83ede568a263890
 ---
 # provisioner-steps — the idempotent scoped step engine (Deploy loop)
 
@@ -70,3 +70,4 @@ CHANGE 2026-11-27: `MergeSetupPr` leaves a merge GitHub refuses (405/409/422, or
 CHANGE 2026-11-18: `Cluster.access` (dns | internal): `ensure_cluster_dns_access` skips a cluster registered as internal (`rechecks = True` so a change of mode is seen at the next provision), `EnvSpec.access` renders `use_internal_ip: true` instead of `use_dns_based_endpoint: true` in both workflows, and `GCPClient.get_gke_credentials` takes the mode (`--internal-ip` / `--dns-endpoint`). Default dns = every cluster registered before.
 CHANGE 2026-11-23: `set_repo_variables` owns `GOJIRA_CI_RUNNER` (was the plain `CI_RUNNER`) and now takes away what it no longer wants (issue #155): the runner variable when `ci.runner` is empty or the repo is public, and an old `CI_RUNNER` that still equals this install's runner. `GitHubClient` gained `delete_repo_variable` and `repo_is_public`; `build_spec` sets `GeneratorSpec.public_repo` from the latter (private when GitHub can't be asked), and the workflow templates render `runs-on: ubuntu-latest` outright for a public repo.
 CHANGE 2026-12-08: `generate_artifacts` refuses `releases:` without `image:` (#182): the key names where a published image's new versions come from, which a built repo has no use for. `GeneratorSpec.releases` round-trips through `read_app_needs`; the app page's picker (`service.releases_view`) and the mirror step in `service.upgrade_image` read it.
+CHANGE 2026-12-09: mypy runs in `make check` and CI (#190). Per-env steps read the checkout through `_workdir(ctx)` beside `_env(ctx)` (the observe step did `ctx.workdir / ...` on an Optional); `MergeSetupPr.apply` raises when no setup PR is recorded; `ProvisionContext.spec` is typed as the `GeneratorSpec` it holds. No behaviour change on a healthy run.

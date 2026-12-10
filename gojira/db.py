@@ -1,6 +1,7 @@
 """Database engine and session factory. SQLite by default, Postgres by database.url."""
 
 import logging
+from typing import Any
 
 from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.engine import make_url
@@ -14,7 +15,7 @@ log = logging.getLogger(__name__)
 
 def make_engine(config: Config):
     url = config.database.url
-    kwargs = {}
+    kwargs: dict[str, Any] = {}
     if url.startswith("sqlite"):
         # FastAPI handlers may touch the session from different threads
         kwargs["connect_args"] = {"check_same_thread": False}

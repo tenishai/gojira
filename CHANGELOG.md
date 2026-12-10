@@ -6,6 +6,38 @@ All notable changes to Gojira are documented here. The format loosely follows
 
 ## [Unreleased]
 
+### Fixed
+
+- **The first live "Upgrade to" press crashed before copying anything.**
+  `GcloudClient.copy_image` read a runner attribute the constructor never set
+  (`'GcloudClient' object has no attribute '_runner'`), and every test reached
+  it through the fake client, so the real one first ran on an operator's press.
+  The method now uses the client's runner, and tests drive the real client
+  through a fake runner: one `crane auth login` per Google registry host with
+  this process's token on stdin, then the copy, and a failed copy raises with
+  crane's words. Nothing had happened on the cluster or in the deploy repo when
+  it crashed: the copy is the first step of an upgrade. Found and fixed the
+  same way, independently and first, in #189.
+- **The page's press no longer runs inside the request.** The first live
+  press on dev succeeded behind the front door's own error page: the load
+  balancer gives a request thirty seconds and a press takes as long as the
+  roll. `POST /apps/{id}/image` now answers at once (the refusals still come
+  back on the spot, from `service.upgrade_plan`) and the upgrade runs in a
+  thread with its own session, recorded as `app.upgrade_started`; the app
+  page's Running card polls until `app.upgraded`, `app.upgrade_failed` or
+  `app.upgrade_pr_opened` settles it (then the page reloads, so the history
+  below the card catches up), and says so when a press has been silent for
+  twenty minutes. The API route is unchanged: a machine waits on it.
+
+### Changed
+
+- **`make check` and CI run mypy over the package.** mypy named the two lines
+  above in seconds; nothing in the suite could. The thirty-one findings it had
+  on main are cleared (one untyped `ProvisionContext.spec`, a handful of
+  Optionals read without a check, form fields typed as files) and a new test
+  walks every CLI-backed client to refuse a method that reads an attribute its
+  class never sets.
+
 ## [v1.6.1] - 2026-12-08
 
 ### Changed

@@ -51,6 +51,7 @@ def create_app(
     metrics.install(app)
     tracing.install(app)
     app.state.session_factory = session_factory
+    app.state.upgrade_threads = {}  # app id -> the thread a page press started (tests join it)
     app.state.config = config or Config()
     app.state.clients = clients or ProvisionClients.real(
         config=app.state.config, session_factory=session_factory
@@ -186,8 +187,13 @@ def create_app(
     @app.post("/connect")
     async def connect(request: Request, session: Session = Depends(get_session)):
         form = await request.form()
+
+        def field(key: str) -> str:
+            value = form.get(key)
+            return value.strip() if isinstance(value, str) else ""
+
         # repo: dropdown choice, overridden by a manual entry if the operator typed one
-        repo = (form.get("repo_manual") or "").strip() or (form.get("repo_select") or "").strip()
+        repo = field("repo_manual") or field("repo_select")
         if not repo:
             return RedirectResponse("/connect?error=pick+a+repo", status_code=303)
         existing = service.app_by_repo(session, repo)
@@ -196,18 +202,18 @@ def create_app(
         if not service.repo_can_be_deployed(request.app.state.clients.github, repo):
             msg = f"{repo} {service.NOT_DEPLOYABLE}"
             return RedirectResponse(f"/connect?error={msg}", status_code=303)
-        name = (form.get("name") or "").strip()
+        name = field("name")
         if not name:
             return RedirectResponse("/connect?error=app+name+is+required", status_code=303)
         env_names = request.app.state.config.defaults.environments
         env_map: dict[str, tuple[int, str]] = {}
         for env in env_names:
-            cluster_id = form.get(f"cluster_{env}")
+            cluster_id = field(f"cluster_{env}")
             if not cluster_id:
                 continue  # no cluster picked → skip this environment
             # blank namespace defaults to the app name, so a picked cluster is
             # never silently dropped just because the namespace was left empty
-            namespace = (form.get(f"namespace_{env}") or "").strip() or name
+            namespace = field(f"namespace_{env}") or name
             env_map[env] = (int(cluster_id), namespace)
         if not env_map:
             return RedirectResponse("/connect?error=map+at+least+one+environment", status_code=303)
@@ -222,7 +228,7 @@ def create_app(
             session,
             name=name,
             repo_full_name=repo,
-            workload_class=form["workload_class"],
+            workload_class=field("workload_class"),
             env_map=env_map,
             installation_id=installation_id,
         )
@@ -282,12 +288,16 @@ def create_app(
         )
 
     @app.get("/apps/{app_id}/running", response_class=HTMLResponse)
-    def app_running_partial(app_id: int, request: Request, session: Session = Depends(get_session)):
+    def app_running_partial(app_id: int, request: Request, poll: int = 0, session: Session = Depends(get_session)):
         # What runs and what is newer (issue #182), loaded after the page so a
         # slow cluster or registry never holds it; every failure is a sentence.
+        # `poll=1` is the card asking again while a press runs (#190): once
+        # nothing is in flight the whole page reloads, so the history and the
+        # notice above the card stop describing the moment before the press.
         view = service.app_status(session, app_id)
         rel = service.releases_view(session, app_id, request.app.state.clients)
-        return TEMPLATES.TemplateResponse(request, "_running.html", {"v": view, "r": rel})
+        headers = {"HX-Refresh": "true"} if poll and view.upgrade_in_flight is None else {}
+        return TEMPLATES.TemplateResponse(request, "_running.html", {"v": view, "r": rel}, headers=headers)
 
     @app.post("/apps/{app_id}/image")
     def upgrade_image(
@@ -301,16 +311,21 @@ def create_app(
         # press upgrades an app deployed from `image:`, and the same press
         # with the previous reference is its rollback. `backup` is the page's
         # answer for an app that keeps state; "" means it was not answered,
-        # which such an app refuses (issue #182).
+        # which such an app refuses (issue #182). The refusals come back at
+        # once; the upgrade itself outlives a front door's request timeout
+        # (#190: the first live press finished behind a load balancer's error
+        # page), so it runs in a thread and the Running card follows it.
+        answer = backup if backup in ("taken", "none") else ""
         try:
-            msg = service.upgrade_image(
-                session, app_id, image=image, actor=identity_from(request),
-                clients=request.app.state.clients, config=request.app.state.config,
-                backup=backup if backup in ("taken", "none") else "",
-            )
+            plan = service.upgrade_plan(session, app_id, image, request.app.state.clients, backup=answer)
         except Exception as exc:
-            log.warning("upgrade failed for app %s: %s", app_id, exc)
+            log.warning("upgrade refused for app %s: %s", app_id, exc)
             return RedirectResponse(f"/apps/{app_id}?error={quote(str(exc)[:300])}", status_code=303)
+        request.app.state.upgrade_threads[app_id] = service.start_upgrade(
+            request.app.state.session_factory, app_id, image=plan.image, actor=identity_from(request),
+            clients=request.app.state.clients, config=request.app.state.config, backup=answer,
+        )
+        msg = f"Upgrading to {plan.tag}: the Running card follows the press until it settles"
         return RedirectResponse(f"/apps/{app_id}?notice={quote(msg)}", status_code=303)
 
     @app.post("/apps/{app_id}/revert-pr")

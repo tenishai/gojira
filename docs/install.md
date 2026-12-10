@@ -314,6 +314,9 @@ sets storage limits itself. The capture PR records them too.
   writes the new `image:` line into the repo itself (one commit on the default
   branch, `[skip ci]`; a pull request only where the repo's rules refuse the
   push), applies, waits for the roll, and records who pressed and from what.
+  The page answers at once and its Running card follows the press until the
+  roll settles (a press outlives a front door's request timeout); the API
+  route waits and answers with the receipt.
   An app that keeps state (`data_mount:`) is asked whether you took a backup
   first, and the answer is in the receipt. The previous image stays a press
   away. Without `releases:` the page takes a `<repository>:<tag>@sha256:<digest>`

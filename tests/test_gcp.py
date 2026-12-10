@@ -309,3 +309,59 @@ def test_a_deleted_provider_is_restored_and_a_new_one_created():
     GcloudClient(runner=runner).create_wif_provider("p", "gojira", "github", "acme")
     assert runner.verbs() == ["describe", "create-oidc"]
     assert "--attribute-condition=assertion.repository_owner == 'acme'" in runner.calls[1]
+
+
+# --- copy_image: the real client, driven through a fake runner ------------------
+#
+# v1.6.1 crashed on the first live press of "Upgrade to": copy_image read
+# `self._runner`, an attribute the constructor never set, and every other test
+# reaches copy_image through FakeGCP. These drive GcloudClient itself.
+
+
+class StdinRecorder:
+    """Records (args, stdin) per call; answers by substring of the joined argv."""
+
+    def __init__(self, results=None):
+        self.results = results or {}
+        self.calls: list[tuple[list[str], str | None]] = []
+
+    def run(self, args, stdin=None):
+        self.calls.append((args, stdin))
+        joined = " ".join(args)
+        for needle, result in self.results.items():
+            if needle in joined:
+                return result
+        return CommandResult(0, "", "")
+
+
+def test_copy_image_logs_into_each_google_host_with_the_token_then_copies():
+    runner = StdinRecorder({"print-access-token": CommandResult(0, "tok\n", "")})
+    client = GcloudClient(runner=runner)
+
+    client.copy_image("ghcr.io/acme/a@sha256:abc", "us-east4-docker.pkg.dev/p/r/a:1.0")
+
+    assert runner.calls == [
+        (["gcloud", "auth", "print-access-token"], None),
+        (["crane", "auth", "login", "us-east4-docker.pkg.dev",
+          "-u", "oauth2accesstoken", "--password-stdin"], "tok\n"),
+        (["crane", "copy", "ghcr.io/acme/a@sha256:abc", "us-east4-docker.pkg.dev/p/r/a:1.0"], None),
+    ]
+
+
+def test_copy_image_between_two_google_hosts_logs_into_both_once():
+    runner = StdinRecorder()
+    client = GcloudClient(runner=runner)
+
+    client.copy_image("gcr.io/p/a:1.0", "us-east4-docker.pkg.dev/p/r/a:1.0")
+
+    logins = [args[3] for args, _ in runner.calls if args[:3] == ["crane", "auth", "login"]]
+    assert logins == ["gcr.io", "us-east4-docker.pkg.dev"]
+    assert runner.calls[-1][0][:2] == ["crane", "copy"]
+
+
+def test_copy_image_failure_names_the_copy():
+    runner = StdinRecorder({"crane copy": CommandResult(1, "", "MANIFEST_UNKNOWN")})
+    client = GcloudClient(runner=runner)
+
+    with pytest.raises(GCPError, match=r"crane copy ghcr.io/acme/a:1 -> .*MANIFEST_UNKNOWN"):
+        client.copy_image("ghcr.io/acme/a:1", "us-east4-docker.pkg.dev/p/r/a:1")

@@ -769,7 +769,7 @@ def _rendered_targets(files: dict[str, str]) -> set[tuple[str, str]]:
 def _preserved_targets(base_dir, kustomization_text: str) -> set[tuple[str, str]]:
     """(kind, name) of objects in the preserved (non-generated) resource files
     listed by the final base kustomization. Unreadable files contribute nothing."""
-    targets = set()
+    targets: set[tuple[str, str]] = set()
     try:
         entries = (yaml.safe_load(kustomization_text) or {}).get("resources") or []
     except yaml.YAMLError:
@@ -1034,6 +1034,8 @@ class MergeSetupPr:
         gh = _github(ctx)
         repo = ctx.app.repo_full_name
         url = ctx.app.setup_pr_url
+        if not url:
+            raise RuntimeError("no setup PR recorded for this app")
         if gh.pr_merged(repo, url):
             # Retry after a partial failure: a prior attempt's merge_pr landed
             # server-side but the client raised before setup_pr_url cleared,
@@ -1204,6 +1206,12 @@ def _env(ctx: ProvisionContext) -> Environment:
     return ctx.environment
 
 
+def _workdir(ctx: ProvisionContext) -> Path:
+    if ctx.workdir is None:
+        raise ValueError("step requires ctx.workdir (a checked-out repo)")
+    return ctx.workdir
+
+
 # --- scope sequences ---------------------------------------------------------
 
 
@@ -1246,7 +1254,7 @@ class ObserveApp:
 
     def check(self, ctx: ProvisionContext) -> str | None:
         cfg = ctx.config.observe
-        cluster_name = ctx.environment.cluster.name
+        cluster_name = _env(ctx).cluster.name
         if not cfg.job_image or cluster_name not in cfg.clusters:
             return f"noto not configured for cluster {cluster_name}"
         if ctx.workdir is None or not (ctx.workdir / "gojira.yaml").is_file():
@@ -1255,15 +1263,16 @@ class ObserveApp:
 
     def apply(self, ctx: ProvisionContext) -> str:
         cfg = ctx.config.observe
-        ocfg = cfg.clusters[ctx.environment.cluster.name]
-        contract = (ctx.workdir / "gojira.yaml").read_text()
+        env = _env(ctx)
+        ocfg = cfg.clusters[env.cluster.name]
+        contract = (_workdir(ctx) / "gojira.yaml").read_text()
         # Same canonicalization the generated CI stamps (#42); noto refuses
         # to apply anything when its own recomputation disagrees.
         sha = contract_fingerprint(contract)
-        job_name = observe_job_name(ctx.app.name, ctx.environment.name, int(time.time()))
+        job_name = observe_job_name(ctx.app.name, env.name, int(time.time()))
         kubectl = _kubectl(ctx)
         kubectl.apply(yaml.safe_dump(
-            observe_job(job_name, ocfg, cfg, contract, sha, ctx.environment.name),
+            observe_job(job_name, ocfg, cfg, contract, sha, env.name),
             sort_keys=False,
         ))
         failure = kubectl.wait_job(ocfg.namespace, job_name, cfg.active_deadline_seconds + 60)

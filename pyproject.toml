@@ -25,6 +25,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = [
+    "mypy>=1.10",
     "pytest>=8.0",
     "ruff>=0.6",
 ]
@@ -63,3 +64,6 @@ testpaths = ["tests"]
 # tests import `tests.fakes`; bare `pytest` (CI) does not put the repo root on
 # sys.path the way `python -m pytest` (Makefile) does.
 pythonpath = ["."]
+
+[tool.mypy]
+ignore_missing_imports = true

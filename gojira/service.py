@@ -338,6 +338,12 @@ class AppStatusView:
     # app page's history for an app deployed from `image:`, each one press
     # away from being the running image again.
     upgrades: list[dict] = field(default_factory=list)
+    # The press the page still waits on (the thread `start_upgrade` runs),
+    # or None once an upgrade event settled it; see `upgrade_in_flight`.
+    upgrade_in_flight: dict | None = None
+    # The newest settled upgrade event of any kind, for the Running card to
+    # say what the last press came to once it stops polling.
+    upgrade_settled: dict | None = None
 
 
 def _drift_views(session: Session, app_id: int) -> list[DriftView]:
@@ -390,6 +396,8 @@ def _sizing_views(session: Session, app_id: int) -> list[SizingView]:
             .order_by(UsageProfileRow.reported_at.desc())
             .limit(1)
         )
+        if latest is None:
+            continue
         usage = []
         for resource, blob in (("cpu", latest.cpu_json), ("memory", latest.memory_json)):
             u = json.loads(blob)
@@ -560,14 +568,14 @@ def delete_app(
         # operator's.
         envs_by_name = {e.name: e for e in app.environments}
         for env_name, binding in ident.get("cluster_bindings", []):
-            env = envs_by_name.get(env_name)
-            if env is None:
+            bound = envs_by_name.get(env_name)
+            if bound is None:
                 continue
             try:
-                kubectl_for(env.cluster).delete_cluster_role_binding(binding)
+                kubectl_for(bound.cluster).delete_cluster_role_binding(binding)
                 bindings_removed += 1
             except Exception as exc:
-                log.warning("could not delete ClusterRoleBinding %s on %s: %s", binding, env.cluster.name, exc)
+                log.warning("could not delete ClusterRoleBinding %s on %s: %s", binding, bound.cluster.name, exc)
                 failures.append(str(exc))
 
         # GrantPromoteSourceReader (steps.py) grants a cross-project reader binding
@@ -792,6 +800,64 @@ def _rewrite_image_line(contract: str, image: str, note: str = "") -> str:
     return contract[: m.start()] + f"{m.group(1)}{image}{rest}" + contract[m.end():]
 
 
+@dataclass
+class UpgradePlan:
+    """What a press was checked to mean, before anything is copied: the app,
+    the reference as Gojira will write it, and what the contract names now.
+    `upgrade_plan` raises every refusal a press can get in under a second;
+    `upgrade_image` runs the rest, which takes as long as the roll."""
+
+    app: App
+    image: str
+    repo: str
+    tag: str
+    digest: str
+    current: str
+    releases: str
+    target_repo: str
+
+
+def upgrade_plan(
+    session: Session,
+    app_id: int,
+    image: str,
+    clients: ProvisionClients,
+    backup: str | None = None,
+) -> UpgradePlan:
+    app = session.get(App, app_id)
+    if app is None:
+        raise ValueError(f"no such app: {app_id}")
+    if app.status != AppStatus.ACTIVE:
+        raise ValueError(f"app is {app.status}, not active — nothing to upgrade")
+    repo, tag, digest = parse_image_ref(image)
+    image = f"{repo}:{tag}@{digest}" if tag else f"{repo}@{digest}"
+    contract = clients.github.read_file(app.repo_full_name, "gojira.yaml") or ""
+    needs = read_app_needs(contract) if contract.strip() else {}
+    current = needs.get("published_image", "")
+    if not current:
+        raise ValueError(
+            f"{app.name} is built from {app.repo_full_name}, not deployed from a published image: "
+            "a push to its default branch is its release"
+        )
+    if image_repository(current) != repo:
+        raise ValueError(
+            f"not the image {app.name} deploys: its contract names {image_repository(current)}, and an "
+            f"upgrade is a new tag or digest of that image, not {repo}"
+        )
+    mount = needs.get("data_mount")
+    if mount is not None and backup == "":
+        raise ValueError(
+            f"{app.name} keeps state on {mount.pvc}: say whether you took a backup before this "
+            "upgrade (the page asks; the API records the answer it is given)"
+        )
+    env = app.environments[0]
+    target_repo = f"{env.cluster.ar_repo}/{app.name}"
+    tag = tag or digest[7:19]
+    releases = needs.get("releases", "")
+    return UpgradePlan(app=app, image=image, repo=repo, tag=tag, digest=digest, current=current,
+                       releases=releases, target_repo=target_repo)
+
+
 def upgrade_image(
     session: Session,
     app_id: int,
@@ -825,36 +891,10 @@ def upgrade_image(
     from the page while the API, whose caller has its own gate, passes.
     """
     render = render or kustomize_build
-    app = session.get(App, app_id)
-    if app is None:
-        raise ValueError(f"no such app: {app_id}")
-    if app.status != AppStatus.ACTIVE:
-        raise ValueError(f"app is {app.status}, not active — nothing to upgrade")
-    repo, tag, digest = parse_image_ref(image)
-    image = f"{repo}:{tag}@{digest}" if tag else f"{repo}@{digest}"
-    contract = clients.github.read_file(app.repo_full_name, "gojira.yaml") or ""
-    needs = read_app_needs(contract) if contract.strip() else {}
-    current = needs.get("published_image", "")
-    if not current:
-        raise ValueError(
-            f"{app.name} is built from {app.repo_full_name}, not deployed from a published image: "
-            "a push to its default branch is its release"
-        )
-    if image_repository(current) != repo:
-        raise ValueError(
-            f"not the image {app.name} deploys: its contract names {image_repository(current)}, and an "
-            f"upgrade is a new tag or digest of that image, not {repo}"
-        )
-    mount = needs.get("data_mount")
-    if mount is not None and backup == "":
-        raise ValueError(
-            f"{app.name} keeps state on {mount.pvc}: say whether you took a backup before this "
-            "upgrade (the page asks; the API records the answer it is given)"
-        )
+    plan = upgrade_plan(session, app_id, image, clients, backup)
+    app, image, repo, tag, digest = plan.app, plan.image, plan.repo, plan.tag, plan.digest
+    current, releases, target_repo = plan.current, plan.releases, plan.target_repo
     env = app.environments[0]
-    target_repo = f"{env.cluster.ar_repo}/{app.name}"
-    tag = tag or digest[7:19]
-    releases = needs.get("releases", "")
     if releases and clients.gcp.image_digest(repo, tag) != digest:
         # The picker names a release the contract's repository has not seen:
         # bring it there first, by digest, from where releases are published.
@@ -1112,6 +1152,12 @@ def app_status(session: Session, app_id: int) -> AppStatusView:
         {**json.loads(e.payload_json or "{}"), "at": str(e.created_at)}
         for e in events if e.type == "app.upgraded"
     ]
+    in_flight = upgrade_in_flight(events)
+    settled = next(
+        ({**json.loads(e.payload_json or "{}"), "at": str(e.created_at), "type": e.type}
+         for e in events if e.type in UPGRADE_EVENTS and e.type != "app.upgrade_started"),
+        None,
+    )
     rollback = None
     for e in events:  # newest first — first hit decides
         if e.type in ("app.redeployed", "app.revert_pr_opened"):
@@ -1131,6 +1177,8 @@ def app_status(session: Session, app_id: int) -> AppStatusView:
         sizing=_sizing_views(session, app_id),
         rollback=rollback,
         upgrades=upgrades,
+        upgrade_in_flight=in_flight,
+        upgrade_settled=settled,
     )
 
 
@@ -1287,6 +1335,73 @@ def releases_view(session: Session, app_id: int, clients: ProvisionClients) -> R
     ][:10]
     return view
 
+
+
+UPGRADE_EVENTS = ("app.upgrade_started", "app.upgraded", "app.upgrade_failed", "app.upgrade_pr_opened")
+UPGRADE_SILENT_MINUTES = 20
+
+
+def start_upgrade(
+    session_factory: sessionmaker[Session],
+    app_id: int,
+    *,
+    image: str,
+    actor: str,
+    clients: ProvisionClients,
+    config: Config,
+    backup: str | None = None,
+) -> threading.Thread:
+    """The page's press: `upgrade_plan` has already said yes, so record that
+    the press happened and run `upgrade_image` in a daemon thread with its own
+    session. A press outlives a front door's request timeout (the roll alone
+    can take minutes), so the request returns at once and the app page's
+    Running card follows the Events until one of `UPGRADE_EVENTS` settles it.
+    Whatever the thread raises lands as `app.upgrade_failed` unless
+    `upgrade_image` already recorded that press's failure itself."""
+    with session_factory() as s:
+        plan = upgrade_plan(s, app_id, image, clients, backup)
+        env = plan.app.environments[0]
+        s.add(Event(app_id=app_id, type="app.upgrade_started", payload_json=json.dumps({
+            "environment": env.name, "from": plan.current, "to": plan.image, "actor": actor,
+        })))
+        s.commit()
+        to = plan.image
+
+    def worker():
+        with session_factory() as s:
+            try:
+                upgrade_image(s, app_id, image=image, actor=actor, clients=clients, config=config, backup=backup)
+            except Exception as exc:
+                log.warning("upgrade thread for app %s stopped: %s", app_id, exc)
+                newest = s.scalars(
+                    select(Event).where(Event.app_id == app_id, Event.type.in_(UPGRADE_EVENTS))
+                    .order_by(Event.id.desc())
+                ).first()
+                if newest is None or newest.type == "app.upgrade_started":
+                    s.add(Event(app_id=app_id, type="app.upgrade_failed", payload_json=json.dumps({
+                        "to": to, "actor": actor, "error": str(exc)[:500],
+                    })))
+                    s.commit()
+
+    t = threading.Thread(target=worker, name=f"upgrade-{app_id}", daemon=True)
+    t.start()
+    return t
+
+
+def upgrade_in_flight(events: list[Event]) -> dict | None:
+    """The press the app page is still waiting on, from the newest upgrade
+    event: the `app.upgrade_started` payload with `at` and `minutes` when
+    nothing has settled it yet, else None. Events arrive newest first."""
+    for e in events:
+        if e.type not in UPGRADE_EVENTS:
+            continue
+        if e.type != "app.upgrade_started":
+            return None
+        started = e.created_at
+        minutes = int((datetime.now(UTC) - started.replace(tzinfo=UTC)).total_seconds() // 60) if started else 0
+        return {**json.loads(e.payload_json or "{}"), "at": str(started), "minutes": minutes,
+                "silent": minutes >= UPGRADE_SILENT_MINUTES}
+    return None
 
 def last_upgrade(session: Session, app_id: int) -> dict | None:
     """The newest `app.upgraded` payload with its time, or None: what

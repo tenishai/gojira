@@ -277,7 +277,9 @@ def test_the_page_has_the_form_the_banner_and_the_way_back(tmp_path, monkeypatch
     assert "does not say where new versions are published" in partial
     assert 'action="/apps/%d/image"' % app_id in partial and 'name="image"' in partial
     r = web.post(f"/apps/{app_id}/image", data={"image": f"ghcr.io/acme/a:1.1.0@{NEW}"}, follow_redirects=True)
-    assert r.status_code == 200 and "now runs 1.1.0" in r.text.replace("&#39;", "'")
+    assert r.status_code == 200 and "Upgrading to 1.1.0" in r.text
+    web.app.state.upgrade_threads[app_id].join(10)  # the press runs in a thread (#190)
+    r = web.get(f"/apps/{app_id}")
     assert f"ghcr.io/acme/a:1.1.0@{NEW}" in r.text and "Roll back to the previous image" in r.text
     assert f'value="ghcr.io/acme/a:1.0.0@{OLD}"' in r.text
     r = web.post(f"/apps/{app_id}/image", data={"image": "nope"}, follow_redirects=True)

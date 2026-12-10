@@ -1,8 +1,33 @@
 {# The app page's first screen (issue #182): what each environment runs, read
    from the cluster, and the releases above it from the contract's releases:
    repository. Replaces the placeholder table once loaded. #}
-<div id="running">
+{% set live = v.upgrade_in_flight %}
+<div id="running"{% if live %} hx-get="/apps/{{ v.app.id }}/running?poll=1" hx-trigger="every 5s" hx-swap="outerHTML"{% endif %}>
   <h2>Running</h2>
+  {% if live %}
+  <div class="card" style="border-left:4px solid #d97706">
+    {% if live.silent %}
+    <p>The press at {{ live.at }}{% if live.actor %} by {{ live.actor }}{% endif %} (to <span class="mono">{{ live.to }}</span>)
+      has given no answer in {{ live.minutes }} minutes. Gojira may have restarted mid-press: the table below says what runs,
+      and <span class="mono">{{ v.app.repo_full_name }}</span>'s default branch says whether the pin was written.</p>
+    {% else %}
+    <p><strong>Upgrading to <span class="mono">{{ live.to }}</span></strong>{% if live.actor %}, pressed by {{ live.actor }}{% endif %}
+      <span class="muted">({{ live.at }})</span>: copying the image, writing the pin into
+      <span class="mono">{{ v.app.repo_full_name }}</span>, applying, waiting for the roll. This card refreshes until it settles.</p>
+    {% endif %}
+  </div>
+  {% elif v.upgrade_settled and v.upgrade_settled.type == "app.upgrade_failed" %}
+  <div class="card" style="border-left:4px solid #dc2626">
+    <p>The last press (to <span class="mono">{{ v.upgrade_settled.to }}</span>{% if v.upgrade_settled.actor %}, by {{ v.upgrade_settled.actor }}{% endif %},
+      {{ v.upgrade_settled.at }}) stopped: {{ v.upgrade_settled.error }}</p>
+  </div>
+  {% elif v.upgrade_settled and v.upgrade_settled.type == "app.upgrade_pr_opened" %}
+  <div class="card" style="border-left:4px solid #2563eb">
+    <p>The last press (to <span class="mono">{{ v.upgrade_settled.to }}</span>) became a pull request, because the repository's rules
+      refused Gojira's push: <a href="{{ v.upgrade_settled.pr }}">{{ v.upgrade_settled.pr }}</a>. Merging it deploys; the cluster is
+      unchanged until then.</p>
+  </div>
+  {% endif %}
   <table>
     <thead><tr><th>Env</th><th>Cluster</th><th>Namespace</th><th>Runs</th><th>Pods</th><th>Since</th></tr></thead>
     <tbody>
@@ -64,7 +89,7 @@
       </select>
       <p class="muted" style="margin:8px 0 0">One press: Gojira copies the release into this install's registry, writes the
         new <span class="mono">image:</span> line into <span class="mono">{{ v.app.repo_full_name }}</span> as itself, applies with the digest
-        pinned, waits for the roll and records who pressed. The previous image stays a press away below.
+        pinned, waits for the roll and records who pressed; this card follows the press until it settles. The previous image stays a press away below.
         {% for rel in r.newer if rel.notes_url %}{% if loop.first %}Notes: {% endif %}<a href="{{ rel.notes_url }}">{{ rel.tag }} ↗</a>{% if not loop.last %} · {% endif %}{% endfor %}</p>
       {% if r.data_mount %}
       <p style="margin:12px 0 0">{{ v.app.name }} keeps state on <span class="mono">{{ r.data_mount }}</span>. Before it rolls:</p>
