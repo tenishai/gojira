@@ -16,6 +16,9 @@ data:
     # The build this install runs (bootstrap derives it from the checkout's
     # nearest release tag); the UI footer and /healthz show it.
     version: "${GOJIRA_VERSION:-}"
+    # Where Gojira's release images are published; the Clusters page offers
+    # the newest one from here and an Upgrade press copies it in.
+    releases: "${GOJIRA_RELEASES:-ghcr.io/tenishai/gojira}"
     auth:
       api_token: "${GOJIRA_API_TOKEN}"
       enabled: "${GOJIRA_AUTH_ENABLED:-false}"

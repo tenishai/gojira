@@ -1,0 +1,5 @@
+# What the release scan (.github/workflows/release.yml) does not block on, each
+# with its reason and the change that removes it. Ignored matches are dropped
+# from the printed table, so this file is the record of what the published
+# image knowingly carries. Empty: nothing is waived today.
+ignore: []

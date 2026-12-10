@@ -6,6 +6,47 @@ All notable changes to Gojira are documented here. The format loosely follows
 
 ## [Unreleased]
 
+### Added
+
+- **A release publishes Gojira's image, and installs copy it.** A pushed
+  `vX.Y.Z` tag now runs `.github/workflows/release.yml`: the Dockerfile is
+  built for amd64 and arm64 (arm64 natively), checked to report the tag's
+  version and to carry crane, scanned, and pushed to
+  `ghcr.io/tenishai/gojira:vX.Y.Z` with the digest written on the GitHub
+  release. `make install` from a checkout at a published tag copies that image
+  into the install's registry (`scripts/image.sh`) instead of building it on
+  Cloud Build: minutes, and the same bytes every install of a release runs. A
+  checkout between releases, with changes, or at a tag whose image is not out
+  yet still builds, and the output says which path ran and why;
+  `GOJIRA_IMAGE_SOURCE=build` forces the build (issue #178).
+- **Gojira upgrades itself from the Clusters page.** A card above the cluster
+  table says which release runs here and which is newest at
+  `ghcr.io/tenishai/gojira` (`GOJIRA_RELEASES` for a fork), with an **Upgrade
+  to vY** button; the previous version is one press back. The press copies the
+  release into the registry Gojira's own Deployment pulls from, records
+  `gojira.upgrade` (from, to, who pressed), then patches the `gojira-install`
+  ConfigMap's `GOJIRA_VERSION` and the Deployment's image, as its own
+  ServiceAccount through the Role in `deploy/rbac.yaml` (those two objects,
+  get and patch, nothing else); the pod rolls, runs its migrations at boot as
+  always, and `/healthz` says the new version. Nothing else of the install is
+  touched: the Secret, the data volume, the front door and the knobs stay. A
+  version that is not published, the version already running, a press while
+  one is in flight, an install made by hand (no `gojira-install` ConfigMap) and
+  a Gojira not running in a cluster are each refused with a sentence.
+  `GET /api/v1/gojira` carries the card for a machine (the stack UI's row) and
+  `POST /api/v1/gojira/upgrade {version}` is the press, both bearer-gated.
+
+### Upgrading
+
+- The Role that lets Gojira patch its own Deployment is new in `deploy/`: the
+  first upgrade *through the card* needs one `make install` from this release
+  first (it applies `deploy/rbac.yaml`). After that, the card is how Gojira is
+  upgraded; `make install` remains the way to change a knob in `gojira.env`,
+  and a release whose notes name a new knob says so.
+- The release workflow needs nothing set up: it pushes to ghcr.io with the
+  repository's own token (`packages: write`). The first release after this
+  publishes the first image; installs at older tags keep building.
+
 ## [v1.6.2] - 2026-12-10
 
 ### Fixed

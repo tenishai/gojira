@@ -1,0 +1,40 @@
+{# Gojira's own version card on the Clusters page (issue #178): what runs
+   here, what is newest, one button. While a press runs the card polls; once
+   nothing is in flight the route answers HX-Refresh and the page reloads. #}
+<div id="gojira" class="card"
+     {% if g.in_flight %}hx-get="/gojira/card?poll=1" hx-trigger="every 5s" hx-swap="outerHTML"{% endif %}>
+  {% if g.in_flight %}
+    <div style="padding:10px 12px;border-radius:8px;background:#fffbeb;border:1px solid #fcd34d">
+      <strong>Upgrading Gojira {{ g.in_flight.from }} → {{ g.in_flight.to }}</strong>
+      <span class="muted">pressed by {{ g.in_flight.actor }}, {{ g.in_flight.minutes }} min ago.
+      The pod is replaced by the roll: this page may not answer for a minute, then reloads on the new version.</span>
+      {% if g.in_flight.silent %}<div class="err">Nothing has settled this press in {{ g.in_flight.minutes }} minutes:
+        <span class="mono">kubectl -n gojira get pods</span> says where it is.</div>{% endif %}
+    </div>
+  {% else %}
+    <div>
+      <strong>Gojira {{ g.running or "of an unknown version" }}</strong> runs here{% if g.newest %};
+        <a href="{{ g.newest.notes_url or '#' }}">{{ g.newest.tag }}</a> is the newest release{% endif %}.
+    </div>
+    {% if g.error %}<div class="err">{{ g.error }}</div>{% endif %}
+    {% if g.offer and g.can_press %}
+      <form method="post" action="/gojira/upgrade" class="row" style="align-items:flex-end">
+        <input type="hidden" name="version" value="{{ g.offer.tag }}">
+        <div class="muted" style="flex:3">Copies <span class="mono">{{ g.releases }}:{{ g.offer.tag }}</span> into this install's
+          registry and rolls the pod. The Secret, the data volume, the front door and the knobs stay as they are;
+          {% if g.offer.notes_url %}<a href="{{ g.offer.notes_url }}">the release notes</a>{% else %}the release notes{% endif %}
+          say if a <span class="mono">make install</span> is wanted after.</div>
+        <button type="submit">Upgrade to {{ g.offer.tag }}</button>
+      </form>
+    {% elif g.reason %}
+      <div class="muted">{{ g.reason }}</div>
+    {% endif %}
+    {% if g.previous and g.can_press %}
+      <form method="post" action="/gojira/upgrade" class="row" style="align-items:flex-end;margin-top:8px">
+        <input type="hidden" name="version" value="{{ g.previous.tag }}">
+        <div class="muted" style="flex:3">The press before this one left {{ g.previous.tag }} running.</div>
+        <button type="submit" style="background:#6b7280">Back to {{ g.previous.tag }}</button>
+      </form>
+    {% endif %}
+  {% endif %}
+</div>

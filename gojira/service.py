@@ -27,7 +27,7 @@ from gojira.generator import read_app_needs
 from gojira.gcp import GcloudClient, GCPClient, version_key
 from gojira.github import CI_WORKFLOW, GhCLI, GitHubAppClient, GitHubClient, GitHubError
 from gojira.installations import DbInstallationResolver
-from gojira.k8s import KubectlCLI, KubectlClient, kustomize_build
+from gojira.k8s import K8sError, KubectlCLI, KubectlClient, kustomize_build
 from gojira.models import (
     CLUSTER_ACCESS,
     App,
@@ -77,6 +77,11 @@ class ProvisionClients:
     gcp: GCPClient
     github: GitHubClient
     kubectl_for: Callable[[Cluster], KubectlClient]
+    # The cluster Gojira itself runs in, as its own ServiceAccount, for the
+    # one thing it does there: upgrade itself (issue #178). None when this
+    # process is not a pod (a laptop, the tests), and the Clusters page then
+    # offers no upgrade.
+    own_cluster: Callable[[], KubectlClient] | None = None
 
     @classmethod
     def real(
@@ -93,7 +98,13 @@ class ProvisionClients:
             return KubectlCLI(context=ctx)
 
         github = build_github_client(config or Config(), session_factory)
-        return cls(gcp=gcp, github=github, kubectl_for=kubectl_for)
+        own: Callable[[], KubectlClient] | None = None
+        try:
+            KubectlCLI.in_cluster()
+            own = KubectlCLI.in_cluster
+        except K8sError:
+            log.info("not running in a cluster: the Clusters page offers no Gojira upgrade")
+        return cls(gcp=gcp, github=github, kubectl_for=kubectl_for, own_cluster=own)
 
 
 # --- writes ------------------------------------------------------------------
