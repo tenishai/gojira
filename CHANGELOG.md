@@ -18,6 +18,8 @@ All notable changes to Gojira are documented here. The format loosely follows
   crane's words. Nothing had happened on the cluster or in the deploy repo when
   it crashed: the copy is the first step of an upgrade.
 
+## [v1.6.1] - 2026-12-08
+
 ### Changed
 
 - **The release notes are the CHANGELOG entry, and nobody moves a heading by
