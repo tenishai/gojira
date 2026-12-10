@@ -2,7 +2,7 @@
    from the cluster, and the releases above it from the contract's releases:
    repository. Replaces the placeholder table once loaded. #}
 {% set live = v.upgrade_in_flight %}
-<div id="running"{% if live %} hx-get="/apps/{{ v.app.id }}/running" hx-trigger="every 5s" hx-swap="outerHTML"{% endif %}>
+<div id="running"{% if live %} hx-get="/apps/{{ v.app.id }}/running?poll=1" hx-trigger="every 5s" hx-swap="outerHTML"{% endif %}>
   <h2>Running</h2>
   {% if live %}
   <div class="card" style="border-left:4px solid #d97706">

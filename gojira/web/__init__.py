@@ -288,12 +288,16 @@ def create_app(
         )
 
     @app.get("/apps/{app_id}/running", response_class=HTMLResponse)
-    def app_running_partial(app_id: int, request: Request, session: Session = Depends(get_session)):
+    def app_running_partial(app_id: int, request: Request, poll: int = 0, session: Session = Depends(get_session)):
         # What runs and what is newer (issue #182), loaded after the page so a
         # slow cluster or registry never holds it; every failure is a sentence.
+        # `poll=1` is the card asking again while a press runs (#190): once
+        # nothing is in flight the whole page reloads, so the history and the
+        # notice above the card stop describing the moment before the press.
         view = service.app_status(session, app_id)
         rel = service.releases_view(session, app_id, request.app.state.clients)
-        return TEMPLATES.TemplateResponse(request, "_running.html", {"v": view, "r": rel})
+        headers = {"HX-Refresh": "true"} if poll and view.upgrade_in_flight is None else {}
+        return TEMPLATES.TemplateResponse(request, "_running.html", {"v": view, "r": rel}, headers=headers)
 
     @app.post("/apps/{app_id}/image")
     def upgrade_image(

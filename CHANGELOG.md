@@ -24,8 +24,9 @@ All notable changes to Gojira are documented here. The format loosely follows
   back on the spot, from `service.upgrade_plan`) and the upgrade runs in a
   thread with its own session, recorded as `app.upgrade_started`; the app
   page's Running card polls until `app.upgraded`, `app.upgrade_failed` or
-  `app.upgrade_pr_opened` settles it, and says so when a press has been silent
-  for twenty minutes. The API route is unchanged: a machine waits on it.
+  `app.upgrade_pr_opened` settles it (then the page reloads, so the history
+  below the card catches up), and says so when a press has been silent for
+  twenty minutes. The API route is unchanged: a machine waits on it.
 
 ### Changed
 
