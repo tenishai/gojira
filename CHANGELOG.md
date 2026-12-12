@@ -6,6 +6,18 @@ All notable changes to Gojira are documented here. The format loosely follows
 
 ## [Unreleased]
 
+### Fixed
+
+- **The release scan's waivers follow a finding's aliases.** v1.7.0's release
+  run failed its vulnerability scan and published no image: grype's database
+  that day named the klauspost/compress finding in crane by its GHSA id where
+  the dry run two days earlier had named it GO-2026-6865, and a waiver matches
+  only the id it names. Every rule in `.grype.yaml` now names the finding's
+  CVE, the one id every provider's record lists as an alias, with
+  `include-aliases: true`; a test holds that shape. v1.7.0 installs built the
+  image on Cloud Build (the documented fallback when a tag's image is not
+  published); the first published image is this release's.
+
 ## [v1.7.0] - 2026-12-12
 
 ### Added
