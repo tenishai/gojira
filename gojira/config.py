@@ -259,11 +259,20 @@ class Config(BaseModel):
 
 
 def _interpolate(value: str) -> str:
-    """Replace ${VAR} or ${VAR:-default} with environment values."""
+    """Replace ${VAR} or ${VAR:-default} with environment values.
+
+    `:-` means what it means in a shell: the default stands in when the
+    variable is unset OR empty. The install ConfigMap (deploy/configmap.yaml)
+    relies on that: bootstrap writes every knob the operator left blank as an
+    empty value, and the template's default has to win over it. Before this
+    read, an empty GOJIRA_RELEASES in the ConfigMap reached config.releases
+    as "" and the Clusters card asked crane to list a registry named ""."""
 
     def repl(m: re.Match) -> str:
         var, default = m.group(1), m.group(2)
-        resolved = os.environ.get(var, default)
+        resolved = os.environ.get(var)
+        if default is not None and not resolved:
+            resolved = default
         if resolved is None:
             raise ValueError(f"config references unset environment variable {var}")
         return resolved

@@ -34,6 +34,24 @@ def test_env_interpolation_default(tmp_path):
     assert cfg.github.app_id == "fallback"
 
 
+def test_env_interpolation_default_stands_in_for_an_empty_value(tmp_path, monkeypatch):
+    """`${VAR:-default}` reads like the shell's: unset OR empty takes the default.
+    The install ConfigMap writes every knob the operator left blank as "", and
+    its template's default must win over that (v1.7.0 on dev: GOJIRA_RELEASES=""
+    reached config.releases and the Clusters card listed a registry named "")."""
+    monkeypatch.setenv("GOJIRA_EMPTY_VAR", "")
+    path = tmp_path / "config.yaml"
+    path.write_text(
+        "releases: ${GOJIRA_EMPTY_VAR:-ghcr.io/example/gojira}\n"
+        "version: ${GOJIRA_EMPTY_VAR:-}\n"
+        "github:\n  app_id: ${GOJIRA_EMPTY_VAR}\n"
+    )
+    cfg = load_config(path)
+    assert cfg.releases == "ghcr.io/example/gojira"
+    assert cfg.version == ""
+    assert cfg.github.app_id == ""
+
+
 def test_unset_env_without_default_raises(tmp_path):
     path = tmp_path / "config.yaml"
     path.write_text("github:\n  app_id: ${GOJIRA_DEFINITELY_UNSET}\n")

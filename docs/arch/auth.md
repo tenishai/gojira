@@ -1,8 +1,8 @@
 ---
 card: arch-card:gojira-auth
-updated: 2026-12-10
+updated: 2026-12-12
 anchor: gojira/web/auth.py sha=a1241f6cfab86d6380710dc2c8a3085cd6b5e5e5
-anchor: gojira/config.py sha=4dda4c5555f047b60f455d8f52469bb2dbaca723
+anchor: gojira/config.py sha=182e8faee8004ce921130fc7dbb1eca52d282117
 ---
 # auth — three independent front-door mechanisms
 
@@ -54,3 +54,5 @@ CHANGE 2026-10-23: config.py — ObserveClusterConfig defaults are noto/noto-obs
 CHANGE 2026-11-13: config.py — Config.version (GOJIRA_VERSION, set by bootstrap from the checkout's nearest release tag) names the running build; /healthz carries it and stays identity-exempt, the footer shows it. Auth untouched.
 
 CHANGE 2026-12-10: config.py — Config.releases (GOJIRA_RELEASES, default ghcr.io/tenishai/gojira) names where Gojira's own release images are published; the Clusters page's card and `POST /gojira/upgrade` (and its /api/v1 twin, bearer-gated like the rest) read it (#178). Auth untouched.
+
+CHANGE 2026-12-12: config.py — `${VAR:-default}` interpolation takes the default when the variable is unset OR empty (shell semantics); bootstrap writes blank knobs as empty values and the install ConfigMap's defaults must win over them (v1.7.0's card listed a registry named ""). Auth untouched.
