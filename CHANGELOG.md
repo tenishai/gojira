@@ -6,6 +6,8 @@ All notable changes to Gojira are documented here. The format loosely follows
 
 ## [Unreleased]
 
+## [v1.7.1] - 2026-12-12
+
 ### Fixed
 
 - **The release scan's waivers follow a finding's aliases.** v1.7.0's release
