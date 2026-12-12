@@ -6,6 +6,8 @@ All notable changes to Gojira are documented here. The format loosely follows
 
 ## [Unreleased]
 
+## [v1.7.0] - 2026-12-12
+
 ### Added
 
 - **A release publishes Gojira's image, and installs copy it.** A pushed
