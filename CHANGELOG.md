@@ -10,6 +10,15 @@ All notable changes to Gojira are documented here. The format loosely follows
 
 ### Fixed
 
+- **A blank knob in the install ConfigMap takes the template's default.**
+  `${VAR:-default}` in `config.yaml` now reads like the shell's: the default
+  stands in when the variable is unset or empty. Bootstrap writes every knob
+  the operator left blank as an empty value, so on v1.7.0 an empty
+  `GOJIRA_RELEASES` reached the Clusters card as the registry name and the
+  card could list nothing (found on the first live install). Bootstrap also
+  writes the registry it resolved, so the ConfigMap says where this install
+  copies from.
+
 - **The release scan's waivers follow a finding's aliases.** v1.7.0's release
   run failed its vulnerability scan and published no image: grype's database
   that day named the klauspost/compress finding in crane by its GHSA id where

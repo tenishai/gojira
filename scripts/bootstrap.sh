@@ -152,7 +152,7 @@ fi
 kubectl -n gojira create configmap gojira-install \
   --from-literal=GOJIRA_AUTH_ENABLED="$AUTH_ENABLED" \
   --from-literal=GOJIRA_VERSION="$IMAGE_TAG" \
-  --from-literal=GOJIRA_RELEASES="${GOJIRA_RELEASES:-}" \
+  --from-literal=GOJIRA_RELEASES="$RELEASES" \
   --from-literal=GOJIRA_ALLOWED_DOMAIN="${GOJIRA_ALLOWED_DOMAIN:-}" \
   --from-literal=GOJIRA_ALLOWED_EMAILS="${GOJIRA_ALLOWED_EMAILS:-}" \
   --from-literal=GOJIRA_NAMESPACE_LABELS="${GOJIRA_NAMESPACE_LABELS:-}" \
