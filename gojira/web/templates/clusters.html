@@ -3,6 +3,10 @@
 {% block content %}
   <h1>Clusters</h1>
   {% if error %}<div class="card err">{{ error }}</div>{% endif %}
+  {% if notice %}<div class="card" style="border-color:#fcd34d;background:#fffbeb">{{ notice }}</div>{% endif %}
+  <div id="gojira" hx-get="/gojira/card" hx-trigger="load" hx-swap="outerHTML">
+    <div class="card muted">Gojira {{ gojira_version }} runs here — reading the releases…</div>
+  </div>
   {% if clusters %}
   <table>
     <thead><tr><th>Name</th><th>Project</th><th>Location</th><th>GKE cluster</th><th>Artifact Registry</th><th>Control plane</th><th>Sizing agent</th></tr></thead>

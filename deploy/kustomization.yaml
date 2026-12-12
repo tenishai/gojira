@@ -5,6 +5,7 @@ resources:
   - namespace.yaml
   - priorityclass.yaml
   - serviceaccount.yaml
+  - rbac.yaml
   - configmap.yaml
   - pvc.yaml
   - deployment.yaml

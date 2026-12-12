@@ -45,8 +45,9 @@ preflight:
 
 # Cut a release: one run tags the green main commit and publishes the GitHub
 # release. The version is the tag (pyproject.toml reads it from git), so there
-# is no bump and nothing pushes to main. Installs that check out the tag build
-# gojira:vX.Y.Z@sha256:<digest>.
+# is no bump and nothing pushes to main. The tag publishes the package (pypi.yml)
+# and the image ghcr.io/tenishai/gojira:vX.Y.Z (release.yml); installs at the
+# tag copy that image, and a running install offers it on its Clusters page.
 release:
 	./scripts/release.sh $(VERSION)
 

@@ -8,8 +8,10 @@ can address many clusters by constructing one client per context.
 
 import json
 import logging
+import os
 import time
 from abc import ABC, abstractmethod
+from collections.abc import Mapping
 from pathlib import Path
 
 import yaml
@@ -100,17 +102,70 @@ class KubectlClient(ABC):
         else kubectl's own reason (a timeout, an image that will not pull)."""
         ...
 
+    @abstractmethod
+    def patch(self, namespace: str, kind: str, name: str, patch: dict) -> None:
+        """Merge `patch` into one object (`kubectl patch`, strategic merge):
+        a Deployment's image or a ConfigMap's key, changed in place. Gojira
+        patches exactly two objects this way, its own Deployment and its own
+        `gojira-install` ConfigMap, when it upgrades itself (issue #178); the
+        Role in deploy/rbac.yaml admits those two and nothing else."""
+        ...
+
+
+# Where a pod finds its own cluster: the ServiceAccount token, the API's CA
+# and the namespace, mounted by kubelet; the API's address is in the pod's env.
+SERVICE_ACCOUNT_DIR = Path("/var/run/secrets/kubernetes.io/serviceaccount")
+
 
 class KubectlCLI(KubectlClient):
-    """kubectl-backed client, pinned to one kubeconfig context."""
+    """kubectl-backed client, pinned to one kubeconfig context — or, from
+    `in_cluster()`, to the cluster the process runs in."""
 
-    def __init__(self, context: str, runner: CommandRunner | None = None, kubectl: str = "kubectl"):
+    def __init__(
+        self,
+        context: str,
+        runner: CommandRunner | None = None,
+        kubectl: str = "kubectl",
+        flags: tuple[str, ...] = (),
+    ):
         self._context = context
         self._runner = runner or CommandRunner()
         self._kubectl = kubectl
+        self._flags = flags
+
+    @classmethod
+    def in_cluster(
+        cls,
+        runner: CommandRunner | None = None,
+        kubectl: str = "kubectl",
+        service_account_dir: Path = SERVICE_ACCOUNT_DIR,
+        environ: Mapping[str, str] | None = None,
+    ) -> "KubectlCLI":
+        """The cluster this process runs in, addressed as the pod's own
+        ServiceAccount. Explicit `--server/--token/--certificate-authority`
+        rather than kubectl's in-cluster fallback: Gojira's kubeconfig fills
+        up with the contexts `get-credentials` writes for the clusters it
+        deploys to, and the fallback only applies when there is no kubeconfig.
+        Raises K8sError outside a pod (no token mounted, no API address)."""
+        env = environ if environ is not None else os.environ
+        host, port = env.get("KUBERNETES_SERVICE_HOST"), env.get("KUBERNETES_SERVICE_PORT", "443")
+        token, ca = service_account_dir / "token", service_account_dir / "ca.crt"
+        if not host or not token.is_file() or not ca.is_file():
+            raise K8sError("not running in a cluster: no ServiceAccount token or API address")
+        flags = (f"--server=https://{host}:{port}", f"--token={token.read_text().strip()}",
+                 f"--certificate-authority={ca}")
+        return cls(context="", runner=runner, kubectl=kubectl, flags=flags)
+
+    @staticmethod
+    def own_namespace(service_account_dir: Path = SERVICE_ACCOUNT_DIR) -> str:
+        """The namespace the pod runs in, as kubelet mounted it; "gojira"
+        when nothing is mounted (deploy/ names it so)."""
+        path = service_account_dir / "namespace"
+        return path.read_text().strip() if path.is_file() else "gojira"
 
     def _run(self, *args: str, stdin: str | None = None):
-        full = [self._kubectl, f"--context={self._context}", *args]
+        where = [f"--context={self._context}"] if self._context else []
+        full = [self._kubectl, *where, *self._flags, *args]
         return self._runner.run(full, stdin=stdin)
 
     def namespace_exists(self, namespace: str) -> bool:
@@ -218,6 +273,11 @@ class KubectlCLI(KubectlClient):
         if result.returncode == 0:
             return None
         return (result.stderr or result.stdout or "rollout did not complete").strip().splitlines()[-1]
+
+    def patch(self, namespace: str, kind: str, name: str, patch: dict) -> None:
+        result = self._run("patch", kind, name, "-n", namespace, "--type=strategic", "-p", json.dumps(patch))
+        if result.returncode != 0:
+            raise K8sError(f"kubectl patch {kind} {name} -n {namespace} failed: {result.stderr}")
 
     def create_job_from_cronjob(self, namespace: str, name: str, cronjob: str) -> None:
         result = self._run("delete", "job", name, "-n", namespace, "--ignore-not-found")

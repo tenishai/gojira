@@ -19,7 +19,7 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
-from gojira import __version__, models, service, webhooks
+from gojira import __version__, models, selfupgrade, service, webhooks
 from gojira.web import metrics, tracing
 from gojira.config import Config, load_config
 from gojira.generator import check_seed_files, seed_needs
@@ -95,7 +95,7 @@ def create_app(
         )
 
     @app.get("/clusters", response_class=HTMLResponse)
-    def clusters(request: Request, session: Session = Depends(get_session), error: str = ""):
+    def clusters(request: Request, session: Session = Depends(get_session), error: str = "", notice: str = ""):
         return TEMPLATES.TemplateResponse(
             request,
             "clusters.html",
@@ -103,8 +103,37 @@ def create_app(
                 "clusters": service.list_clusters(session),
                 "agents": sizing_service.agent_tokens_by_cluster(session),
                 "error": error,
+                "notice": notice,
             },
         )
+
+    @app.get("/gojira/card", response_class=HTMLResponse)
+    def gojira_card(request: Request, poll: int = 0, session: Session = Depends(get_session)):
+        # Gojira's own version card (issue #178): what runs here and what is
+        # newest, loaded after the Clusters page so a slow registry never holds
+        # it. `poll=1` is the card asking again while a press runs; once nothing
+        # is in flight the page reloads and the footer says the new version.
+        view = selfupgrade.gojira_view(session, request.app.state.config, request.app.state.clients)
+        headers = {"HX-Refresh": "true"} if poll and view.in_flight is None else {}
+        return TEMPLATES.TemplateResponse(request, "_gojira.html", {"g": view}, headers=headers)
+
+    @app.post("/gojira/upgrade")
+    def gojira_upgrade(request: Request, version: str = Form(""), session: Session = Depends(get_session)):
+        # One press moves this install to a published release; the same press
+        # with the previous version is its rollback. The refusals come back at
+        # once; the copy and the roll run in a thread, and the roll replaces
+        # the pod that answers this request.
+        try:
+            plan = selfupgrade.plan(session, request.app.state.config, request.app.state.clients, version)
+        except Exception as exc:
+            log.warning("gojira upgrade refused: %s", exc)
+            return RedirectResponse(f"/clusters?error={quote(str(exc)[:300])}", status_code=303)
+        request.app.state.upgrade_threads["gojira"] = selfupgrade.start(
+            request.app.state.session_factory, request.app.state.config, request.app.state.clients,
+            plan, identity_from(request),
+        )
+        msg = f"Upgrading Gojira to {plan.version}: the card follows the press, then the page reloads"
+        return RedirectResponse(f"/clusters?notice={quote(msg)}", status_code=303)
 
     @app.post("/clusters/{cluster_id}/deploy-agent")
     def deploy_agent(cluster_id: int, request: Request, session: Session = Depends(get_session)):
@@ -635,6 +664,37 @@ def create_app(
                 ]
             }
         )
+
+    @app.get("/api/v1/gojira")
+    def api_gojira(request: Request, session: Session = Depends(get_session)):
+        """This install's version, the newest published release and the one a
+        press would move to: the Clusters page's card for a machine (the stack
+        UI's Gojira row), under the same bearer gate as the rest of /api/v1."""
+        if err := auth.api_token_error(request, request.app.state.config.auth):
+            return err
+        view = selfupgrade.gojira_view(session, request.app.state.config, request.app.state.clients)
+        return JSONResponse(selfupgrade.as_dict(view))
+
+    class GojiraUpgradeIn(BaseModel):
+        version: str
+
+    @app.post("/api/v1/gojira/upgrade")
+    def api_gojira_upgrade(body: GojiraUpgradeIn, request: Request, session: Session = Depends(get_session)):
+        """The page's press for a machine: 202 with what will roll, or 422 with
+        the sentence that refused it. The roll replaces this pod, so nothing
+        here waits for it; GET /api/v1/gojira (or /healthz) says when it is done."""
+        if err := auth.api_token_error(request, request.app.state.config.auth):
+            return err
+        try:
+            plan = selfupgrade.plan(session, request.app.state.config, request.app.state.clients, body.version)
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=422)
+        request.app.state.upgrade_threads["gojira"] = selfupgrade.start(
+            request.app.state.session_factory, request.app.state.config, request.app.state.clients,
+            plan, identity_from(request) or "api",
+        )
+        return JSONResponse({"from": plan.current, "to": plan.version, "image": plan.image, "status": "rolling"},
+                            status_code=202)
 
     class ClusterAccessIn(BaseModel):
         access: str

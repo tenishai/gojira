@@ -173,6 +173,23 @@ class FakeGCPClient(GCPClient):
         return len(digests)
 
 
+def _merge(live: dict, patch: dict) -> dict:
+    """What `kubectl patch --type=strategic` does to the two shapes Gojira
+    patches: maps merge key by key, a `containers` list merges by name."""
+    out = dict(live)
+    for k, v in patch.items():
+        if isinstance(v, dict) and isinstance(out.get(k), dict):
+            out[k] = _merge(out[k], v)
+        elif k == "containers" and isinstance(v, list) and isinstance(out.get(k), list):
+            by_name = {c.get("name"): dict(c) for c in out[k]}
+            for c in v:
+                by_name[c.get("name")] = {**by_name.get(c.get("name"), {}), **c}
+            out[k] = list(by_name.values())
+        else:
+            out[k] = v
+    return out
+
+
 class FakeKubectlClient(KubectlClient):
     """In-memory cluster namespaces (one instance per cluster)."""
 
@@ -229,6 +246,12 @@ class FakeKubectlClient(KubectlClient):
 
     def create_job_from_cronjob(self, namespace, name, cronjob):
         self.calls.append(f"job:{namespace}/{name}<-{cronjob}")
+
+    # patch: strategic merge into the live object, containers matched by name
+    def patch(self, namespace, kind, name, patch):
+        self.calls.append(f"patch:{namespace}/{kind}/{name}")
+        key = (namespace, kind.lower(), name)
+        self.resources[key] = _merge(self.resources.get(key) or {}, patch)
 
     # rollout_status: preset rollout_failure to script a roll that never finishes
     rollout_failure: str | None = None

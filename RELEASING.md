@@ -28,22 +28,40 @@ script does the steps, this file is the checklist around it.
    the script does both so neither is forgotten. Nothing pushes to `main`.
 4. **Check the release page** lists the tag and the notes read right, and merge
    the CHANGELOG pull request when it suits.
-5. **PyPI gets the package.** The pushed tag runs `.github/workflows/pypi.yml`,
-   which refuses a tag that isn't `vX.Y.Z`-shaped or isn't on main, builds the
-   sdist and wheel at the tag in a job with no upload token (the wheel must be
-   named exactly the tag's version, which is how a build off the tag fails),
-   and publishes them as `tenish-gojira` by Trusted Publishing from a job that
-   only downloads those files. Check the run passed
-   (`gh run list --workflow pypi.yml --limit 1`) and that
-   https://pypi.org/project/tenish-gojira/ shows the version. A failed run is
-   re-run from the tag: `gh workflow run pypi.yml --ref vX.Y.Z`. The upload
-   needs a trusted publisher on pypi.org, set up once by a PyPI owner of
-   `tenish-gojira`: owner `tenishai`, repository `gojira`, workflow `pypi.yml`,
-   environment `pypi`. No token is stored in the repository.
-6. **Installs pick it up** with `make install` from a clone at the tag: the
-   image is built as `gojira:vX.Y.Z@sha256:<digest>` and both `/healthz` and
-   the package inside report the version. Between releases an install names its
-   build `vX.Y.Z-<n>-g<commit>` and the package inside is `X.Y.(Z+1).dev<n>+g<commit>`.
+5. **PyPI gets the package, ghcr gets the image.** The pushed tag runs two
+   workflows side by side. `.github/workflows/pypi.yml` refuses a tag that
+   isn't `vX.Y.Z`-shaped or isn't on main, builds the sdist and wheel at the
+   tag in a job with no upload token (the wheel must be named exactly the
+   tag's version, which is how a build off the tag fails), and publishes them
+   as `tenish-gojira` by Trusted Publishing from a job that only downloads
+   those files. `.github/workflows/release.yml` builds the Dockerfile for
+   amd64 and arm64 (arm64 natively, on an arm64 runner), checks each image
+   reports the tag's version and carries crane, scans for fixable high and
+   critical vulnerabilities (`.grype.yaml` records any waiver), pushes
+   `ghcr.io/tenishai/gojira:vX.Y.Z` (and `:<short sha>`) with an SBOM and
+   provenance, and writes the image digest on the GitHub release. Check both
+   runs passed (`gh run list --workflow pypi.yml --limit 1`, `gh run list
+   --workflow release.yml --limit 1`), that
+   https://pypi.org/project/tenish-gojira/ shows the version and the release
+   page names the image. A failed run is re-run from the tag:
+   `gh workflow run pypi.yml --ref vX.Y.Z` / `gh workflow run release.yml
+   --ref vX.Y.Z`; a re-run of a published image checks and scans it rather than
+   building it again (a rebuild would be a new digest under the same tag). The
+   PyPI upload needs a trusted publisher on pypi.org, set up once by a PyPI
+   owner of `tenish-gojira`: owner `tenishai`, repository `gojira`, workflow
+   `pypi.yml`, environment `pypi`. No token is stored in the repository; ghcr
+   takes the repository's own token. A pull request that touches the
+   Dockerfile (or the workflow) runs release.yml as a dry run: both images
+   built and checked, nothing published.
+6. **Installs pick it up** two ways. A running install's Clusters page says
+   the new release is out and offers **Upgrade to vX.Y.Z**: one press copies
+   the image into that install's registry and rolls the pod (docs/install.md,
+   "Upgrading Gojira"). `make install` from a clone at the tag does the same
+   from a laptop, copying the published image instead of building it; a clone
+   between releases builds `vX.Y.Z-<n>-g<commit>` on Cloud Build as before,
+   and the package inside is `X.Y.(Z+1).dev<n>+g<commit>`. The CHANGELOG's
+   `### Upgrading` paragraph is what the card links to: a release that adds a
+   knob or changes a manifest says there that one `make install` is wanted.
 
 Tags are for maintainers (the `v*` ruleset); the release workflow of record is
 `scripts/release.sh`, not CI.

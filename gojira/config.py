@@ -243,6 +243,10 @@ class Config(BaseModel):
     # the checkout (a release tag such as v1.2.0, or v1.2.0-3-g<sha> between
     # releases). Shown on every page and by /healthz; empty when run by hand.
     version: str = ""
+    # Where Gojira's own release images are published: the Clusters page reads
+    # it to say which release is newest, and an Upgrade press copies from it
+    # (issue #178). A fork that publishes elsewhere sets GOJIRA_RELEASES.
+    releases: str = "ghcr.io/tenishai/gojira"
     auth: AuthConfig = AuthConfig()
     ci: CIConfig = CIConfig()
     iam: IamConfig = IamConfig()

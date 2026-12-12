@@ -185,17 +185,23 @@ esac
 """
 
 
-def _run_build_step(tmp_path, mode: str, through: str = 'rm -f "$BUILD_LOG"') -> tuple[int, int]:
-    """Run bootstrap's Cloud Build block against a fake gcloud; (exit, calls).
-    The block starts at BUILD_LOG= and ends at the first line equal to
-    `through` — the retry loop by default, the digest pin when asked."""
+IMAGE_SH = (ROOT / "scripts" / "image.sh").read_text()
+
+
+def _run_build_step(tmp_path, mode: str, through: str | None = None) -> tuple[int, int]:
+    """Run the Cloud Build function (scripts/image.sh, called by bootstrap's
+    step 2) against a fake gcloud; (exit, calls). With `through`, bootstrap's
+    lines after the build up to and including that line run too: the tag
+    alias and the digest pin."""
     import os
     import subprocess
 
-    lines = BOOTSTRAP.splitlines()
-    start = next(i for i, line in enumerate(lines) if line.startswith("BUILD_LOG="))
-    end = next(i for i in range(start, len(lines)) if lines[i] == through)
-    block = "\n".join(lines[start : end + 1]).replace("sleep 45", "sleep 0")
+    script = IMAGE_SH.replace("sleep 45", "sleep 0") + "\ncloud_build_image\n"
+    if through is not None:
+        lines = BOOTSTRAP.splitlines()
+        start = next(i for i, line in enumerate(lines) if line.startswith("gcloud artifacts docker tags add"))
+        end = next(i for i in range(start, len(lines)) if lines[i] == through)
+        script += "\n".join(lines[start : end + 1])
     bindir = tmp_path / "bin"
     bindir.mkdir(parents=True)
     (bindir / "gcloud").write_text(FAKE_GCLOUD)
@@ -207,7 +213,7 @@ def _run_build_step(tmp_path, mode: str, through: str = 'rm -f "$BUILD_LOG"') ->
         "AR_PATH": "r", "PROJECT": "p", "REPO_ROOT": ".", "IMAGE_TAG": "abc123def456",
     }
     done = subprocess.run(
-        ["bash", "-euo", "pipefail", "-c", block], env=env, capture_output=True, text=True
+        ["bash", "-euo", "pipefail", "-c", script], env=env, capture_output=True, text=True
     )
     _run_build_step.last = done  # type: ignore[attr-defined]
     return done.returncode, int(state.read_text())
@@ -235,15 +241,15 @@ def test_the_build_is_tagged_with_the_commit_and_the_pod_pinned_to_its_digest(tm
     asked why. The build is tagged with the commit, ":dev" becomes a floating
     alias of it, and the digest the registry reports for exactly that tag (the
     tag: filter is a prefix match, #47) is what the manifest pins."""
-    code, calls = _run_build_step(tmp_path / "pin", "lag", through='echo "built ${IMAGE_REF}"')
+    code, calls = _run_build_step(tmp_path / "pin", "lag", through='echo "${IMAGE_WORD} ${IMAGE_REF}"')
     assert (code, calls) == (0, 2)
     out = _run_build_step.last.stdout  # type: ignore[attr-defined]
     assert "built r/gojira:abc123def456@sha256:c0ffee" in out, out
     assert (tmp_path / "pin" / "tags").read_text() == "tags add r/gojira:abc123def456 r/gojira:dev\n"
-    assert '--tag "${AR_PATH}/gojira:${IMAGE_TAG}"' in BOOTSTRAP
+    assert '--tag "${AR_PATH}/gojira:${IMAGE_TAG}"' in IMAGE_SH
     # the tag is the nearest release (git describe), fetched first so an old clone sees it
-    assert "git -C \"$REPO_ROOT\" describe --tags --always" in BOOTSTRAP
-    assert 'fetch --quiet --tags origin' in BOOTSTRAP
+    assert "git -C \"$root\" describe --tags --always" in IMAGE_SH
+    assert 'fetch --quiet --tags origin' in IMAGE_SH
     assert '--from-literal=GOJIRA_VERSION="$IMAGE_TAG"' in BOOTSTRAP
 
 
@@ -257,3 +263,34 @@ def test_every_placeholder_in_deploy_is_filled_by_bootstrap():
     assert placeholders >= {"REPLACE_AR_PATH", "REPLACE_IMAGE_TAG", "REPLACE_GSA_EMAIL"}
     filled = set(re.findall(r's#(REPLACE_[A-Z_]+)#', BOOTSTRAP))
     assert placeholders <= filled, placeholders - filled
+
+
+# --- the Role Gojira upgrades itself through names exactly what the code patches ---
+
+
+def test_the_self_upgrade_role_admits_only_the_two_objects_the_code_patches():
+    """deploy/rbac.yaml and gojira/selfupgrade.py agree on the Deployment and
+    the ConfigMap, and the Role grants get and patch on them and nothing else
+    (issue #178)."""
+    from gojira import selfupgrade
+
+    docs = _manifest_docs(ROOT / "deploy" / "rbac.yaml")
+    (role,) = [d for d in docs if d["kind"] == "Role"]
+    (binding,) = [d for d in docs if d["kind"] == "RoleBinding"]
+    granted = {(r["apiGroups"][0], r["resources"][0], tuple(r["resourceNames"]), tuple(sorted(r["verbs"])))
+               for r in role["rules"]}
+    assert granted == {
+        ("apps", "deployments", (selfupgrade.DEPLOYMENT,), ("get", "patch")),
+        ("", "configmaps", (selfupgrade.CONFIGMAP,), ("get", "patch")),
+    }
+    assert binding["roleRef"]["name"] == role["metadata"]["name"]
+    (sa,) = [d for d in _manifest_docs(ROOT / "deploy" / "serviceaccount.yaml") if d["kind"] == "ServiceAccount"]
+    assert binding["subjects"] == [{"kind": "ServiceAccount", "name": sa["metadata"]["name"], "namespace": "gojira"}]
+    kustomization = yaml.safe_load((ROOT / "deploy" / "kustomization.yaml").read_text())
+    assert "rbac.yaml" in kustomization["resources"]
+    (deployment,) = [d for d in _manifest_docs(ROOT / "deploy" / "deployment.yaml") if d["kind"] == "Deployment"]
+    assert deployment["metadata"]["name"] == selfupgrade.DEPLOYMENT
+    (container,) = deployment["spec"]["template"]["spec"]["containers"]
+    assert container["name"] == selfupgrade.CONTAINER
+    assert any(e.get("configMapRef", {}).get("name") == selfupgrade.CONFIGMAP for e in container["envFrom"])
+    assert f"{selfupgrade.VERSION_KEY}=" in BOOTSTRAP, "bootstrap writes the version line the upgrade patches"

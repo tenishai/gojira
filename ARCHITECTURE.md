@@ -50,6 +50,13 @@ SEAMS → card:
   mode) and `GitHubAppClient` (RS256 JWT -> installation token, hosted mode).
 - (uncarded) gojira/gcp.py, gojira/k8s.py — `GCPClient`/`KubectlClient` ABCs, same
   shell-out-behind-an-interface pattern as github.py.
+- (uncarded) gojira/selfupgrade.py — Gojira upgrades itself (issue #178): the Clusters
+  page's card reads `config.releases` (ghcr.io/tenishai/gojira) for the newest release, and a
+  press copies it into the registry the Deployment pulls from, records `gojira.upgrade`
+  (from, to, actor), then patches the `gojira-install` ConfigMap's GOJIRA_VERSION and the
+  Deployment's image through `KubectlCLI.in_cluster()` under the Role in deploy/rbac.yaml
+  (those two objects, get and patch, nothing else). `scripts/image.sh` is the install's
+  side: a checkout at a published release tag copies the image instead of building it.
 - (uncarded) gojira/webhooks.py — GitHub webhook ingestion (HMAC-verified), the push
   counterpart to service.py's poll-based sync.
 - (uncarded) gojira/opinions/__init__.py + opinions/sizing.yaml — the workload-class table

@@ -1,0 +1,216 @@
+# The release image: what a pushed vX.Y.Z tag turns into (issue #178). Nothing else
+# publishes an image of Gojira; installs copy it (scripts/image.sh), and a running
+# install offers it on its Clusters page. Modelled on tenishai/daedalus's release.yml.
+# In order, and each step has to pass for the next to run:
+#
+#   1. the arm64 image, built and run natively on an arm64 runner (the `arm64` job): it
+#      reports the tag's version, and crane is in it
+#   2. the tag is vX.Y.Z-shaped and on main; the image built for this machine starts and
+#      reports that version (the Dockerfile reads it from the tag, issue #169)
+#   3. no high or critical vulnerability that has a fix (.grype.yaml records any waiver)
+#   4. the multi-arch image, published to ghcr.io/tenishai/gojira under the tag and the
+#      short commit sha, with an SBOM and build provenance attached
+#   5. the GitHub release (scripts/release.sh made it) gains the image's digest; if the
+#      tag was pushed by hand the release is created from CHANGELOG.md
+#
+# The package goes to PyPI from pypi.yml on the same tag; the two run side by side.
+# This workflow does not run the tests: scripts/release.sh refuses to tag a commit whose
+# CI has not passed.
+#
+# To build a tag again, run this workflow from that tag. If that tag's image is already on
+# ghcr the run does not build or push it again: a rebuild gets a new digest, and the pods
+# that pinned the first one would differ from the ones that come after. It checks, scans
+# (reporting, not failing) and finishes the release with the published digest instead.
+#
+# A dry run, from a branch or a pull request that touches the image, builds both images,
+# checks and scans, and publishes nothing:
+#   gh workflow run release.yml --ref main
+name: release
+on:
+  push:
+    tags: ["v*"]
+  # A pull request that touches the image is a dry run: both images built and checked,
+  # nothing published. The `ci` ruleset check does not wait for it.
+  pull_request:
+    paths: [Dockerfile, .dockerignore, pyproject.toml, uv.lock, .github/workflows/release.yml, .grype.yaml]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: release-${{ github.ref_name }}
+  cancel-in-progress: false
+env:
+  IMAGE: ghcr.io/${{ github.repository }}
+jobs:
+  # ubuntu-24.04-arm is free while the repository is public; the dogfood sandbox
+  # runs arm64 nodes, so arm64 is proved natively before anything is pushed.
+  arm64:
+    name: arm64 image
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
+
+      - name: Build the arm64 image (never pushed)
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
+        with:
+          context: .
+          platforms: linux/arm64
+          load: true
+          push: false
+          pull: true
+          tags: candidate:arm64
+
+      - name: The arm64 image runs natively, reports the version and carries crane
+        run: |
+          set -euo pipefail
+          arch="$(docker run --rm --entrypoint uname candidate:arm64 -m)"
+          [ "$arch" = aarch64 ] || { echo "::error::image runs as $arch, not aarch64"; exit 1; }
+          got="$(docker run --rm --entrypoint python candidate:arm64 -c 'from importlib.metadata import version; print(version("tenish-gojira"))')"
+          echo "arm64 image reports tenish-gojira $got"
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            [ "$got" = "${GITHUB_REF_NAME#v}" ] || { echo "::error::arm64 image reports $got, tag says ${GITHUB_REF_NAME#v}"; exit 1; }
+          fi
+          docker run --rm --entrypoint crane candidate:arm64 version
+
+  release:
+    name: release
+    needs: [arm64]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: write
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: The tag names the version (a branch is a dry run)
+        id: version
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            tag="$GITHUB_REF_NAME"
+            case "$tag" in v[0-9]*.[0-9]*.[0-9]*) ;; *) echo "::error::$tag is not a vX.Y.Z tag; run this workflow from a release tag"; exit 1;; esac
+            git merge-base --is-ancestor HEAD origin/main \
+              || { echo "::error::$tag is not on main; tag a merged main commit"; exit 1; }
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+            echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
+          else
+            tag="dry-run"
+            echo "::notice::dry run from $GITHUB_REF_NAME: build, check and scan only; nothing is published"
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+            echo "version=" >> "$GITHUB_OUTPUT"
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "sha=$(git rev-parse --short=7 HEAD)" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1  # v4.4.0
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # On a tag, `reuse` means the image is already out: check it, never push it again.
+      - name: Is this tag's image already published
+        id: published
+        if: steps.version.outputs.publish == 'true'
+        shell: bash
+        env:
+          REF: ${{ env.IMAGE }}:${{ steps.version.outputs.tag }}
+        run: |
+          set -euo pipefail
+          if out="$(docker buildx imagetools inspect "$REF" --format '{{json .Manifest.Digest}}' 2>inspect.err)"; then
+            digest="$(printf '%s' "$out" | tr -d '"[:space:]')"
+            case "$digest" in sha256:[0-9a-f]*) ;; *) echo "::error::$REF: inspect printed no digest: $out"; exit 1;; esac
+            echo "::notice::$REF is already published ($digest)"
+            echo "reuse=true" >> "$GITHUB_OUTPUT"
+            echo "digest=$digest" >> "$GITHUB_OUTPUT"
+            echo "subject=${REF%:*}@$digest" >> "$GITHUB_OUTPUT"
+          elif grep -qiE ': not found|name unknown|does not exist|manifest unknown' inspect.err; then
+            echo "$REF is not published yet"
+            echo "reuse=false" >> "$GITHUB_OUTPUT"
+            echo "subject=candidate:release" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::could not tell whether $REF is published:"; cat inspect.err; exit 1
+          fi
+
+      - name: Build the image for this machine
+        if: steps.published.outputs.reuse != 'true'
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
+        with:
+          context: .
+          load: true
+          pull: true
+          tags: candidate:release
+
+      - name: The image starts and reports the tagged version
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          SUBJECT: ${{ steps.published.outputs.subject || 'candidate:release' }}
+        run: |
+          set -euo pipefail
+          got="$(docker run --rm --entrypoint python "$SUBJECT" -c 'from importlib.metadata import version; print(version("tenish-gojira"))')"
+          echo "image reports tenish-gojira $got"
+          if [ -n "$VERSION" ]; then
+            [ "$got" = "$VERSION" ] || { echo "::error::image reports $got, tag says $VERSION"; exit 1; }
+          fi
+          docker run --rm --entrypoint crane "$SUBJECT" version
+          docker run --rm --entrypoint python "$SUBJECT" -c 'import gojira.web, gojira.selfupgrade'
+
+      # A published image is scanned and reported, never failed: nothing would be pushed,
+      # and a CVE found since the tag must not stop its release from being finished.
+      - name: No high or critical vulnerability that has a fix
+        uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6  # v7.4.3
+        with:
+          image: ${{ steps.published.outputs.subject || 'candidate:release' }}
+          fail-build: ${{ steps.published.outputs.reuse != 'true' }}
+          severity-cutoff: high
+          only-fixed: true
+          output-format: table
+          config: .grype.yaml
+
+      - name: Build and publish, both architectures
+        id: build
+        if: steps.version.outputs.publish == 'true' && steps.published.outputs.reuse != 'true'
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          sbom: true
+          provenance: mode=max
+          tags: |
+            ${{ env.IMAGE }}:${{ steps.version.outputs.tag }}
+            ${{ env.IMAGE }}:${{ steps.version.outputs.sha }}
+
+      - name: The GitHub release names the image
+        if: steps.version.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+          VERSION: ${{ steps.version.outputs.version }}
+          SHA: ${{ steps.version.outputs.sha }}
+          DIGEST: ${{ steps.published.outputs.reuse == 'true' && steps.published.outputs.digest || steps.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          line="Image: \`${IMAGE}@${DIGEST}\` (tags \`${TAG}\`, \`${SHA}\`; linux/amd64, linux/arm64). An install at this tag copies it; a running install offers it on its Clusters page."
+          echo "$line" >> "$GITHUB_STEP_SUMMARY"
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            awk -v v="$TAG" '/^## \[/{on = index($0, "## [" v "]") == 1; next} on' CHANGELOG.md > notes.md
+            [ -s notes.md ] || echo "See CHANGELOG.md." > notes.md
+            gh release create "$TAG" --verify-tag --title "Gojira $TAG" --notes-file notes.md
+          fi
+          gh release view "$TAG" --json body --jq .body > body.md
+          grep -qF "$DIGEST" body.md || { printf '\n\n%s\n' "$line" >> body.md; gh release edit "$TAG" --notes-file body.md; }

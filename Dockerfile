@@ -3,7 +3,7 @@
 # kubectl (with the GKE auth plugin), so the image carries all three. REST to
 # GitHub is httpx; no `gh` needed when running the GitHub App backend.
 
-FROM python:3.12-slim@sha256:a0f57064cbdcd6285fa45f51237ab0b35ea8ebaed06a1f5973e89e19dfb86704 AS base
+FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016 AS base
 COPY --from=ghcr.io/astral-sh/uv:0.12.0@sha256:606e70c71c852d03f611b1e56a195d08648507018a7057fab82c4974c4eae105 /uv /bin/uv
 
 ENV PYTHONUNBUFFERED=1 \
@@ -16,6 +16,11 @@ ENV PYTHONUNBUFFERED=1 \
 # the GKE auth plugin that `get-credentials` needs to build a working kubeconfig.
 # upgrade first: the base image lags Debian security releases by days —
 # long enough for a scanner to be right about it (Wiz 2026-09-12, libc6).
+# The three Google packages are pinned to one Cloud SDK release, so two builds
+# of one commit carry the same gcloud, the same kubectl binaries and the same
+# auth plugin, and .grype.yaml can name what it waives. Bump GCLOUD_VERSION
+# on purpose (the apt repo keeps about fifty releases).
+ARG GCLOUD_VERSION=595.0.0
 RUN apt-get update && apt-get upgrade -y \
     && apt-get install -y --no-install-recommends \
         git curl gnupg ca-certificates apt-transport-https \
@@ -24,8 +29,11 @@ RUN apt-get update && apt-get upgrade -y \
     && echo "deb [signed-by=/usr/share/keyrings/cloud.google.gpg] https://packages.cloud.google.com/apt cloud-sdk main" \
         > /etc/apt/sources.list.d/google-cloud-sdk.list \
     && apt-get update && apt-get install -y --no-install-recommends \
-        google-cloud-cli kubectl google-cloud-cli-gke-gcloud-auth-plugin \
-    && apt-get clean && rm -rf /var/lib/apt/lists/*
+        "google-cloud-cli=${GCLOUD_VERSION}-0" \
+        "kubectl=1:${GCLOUD_VERSION}-0" \
+        "google-cloud-cli-gke-gcloud-auth-plugin=${GCLOUD_VERSION}-0" \
+    && apt-get clean && rm -rf /var/lib/apt/lists/* \
+    && gcloud --version | head -1 && kubectl version --client
 
 # crane: an upgrade of an app deployed from `image:` is Gojira's own copy of
 # the published image into the install's registry (issue #178), and gcloud

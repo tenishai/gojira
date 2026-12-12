@@ -52,7 +52,7 @@ $EDITOR gojira.env
 | `GOJIRA_GITHUB_APP_ID`, `GOJIRA_GITHUB_APP_PEM` | the App's numeric id, the path to its key |
 | `GOJIRA_TERRAFORM` | `1` |
 
-## 2. Install (about 16 minutes the first time)
+## 2. Install (about 12 minutes the first time; a few more if it builds)
 
 ```bash
 make install
@@ -67,11 +67,18 @@ there is no second file and no second login. State stays on your machine in
 clone: the uninstall reads the state next to it, and a clone without it
 cannot take the cluster down (it says so, and leaves the platform standing).
 
-Then it checks your tools and the cluster, builds the image in Cloud Build,
-creates the secret (your App key, plus a webhook secret and an API token it
-mints), applies the manifests and waits for the pod.
+Then it checks your tools and the cluster, gets the image, creates the secret
+(your App key, plus a webhook secret and an API token it mints), applies the
+manifests and waits for the pod.
 
-The image is named after the checkout's nearest release tag (`v1.2.0`, or
+The image: a checkout at a release tag (`git checkout v1.2.0`) copies the
+published `ghcr.io/tenishai/gojira:v1.2.0` into your project's registry with
+crane, which takes a minute; the output says `image: copying …`. A checkout
+between releases, with local changes, or at a tag whose image is not
+published yet builds the image in Cloud Build instead (about four minutes),
+and the output says `image: building on Cloud Build — <why>`.
+`GOJIRA_IMAGE_SOURCE=build` in `gojira.env` forces the build. Either way the
+image is named after the checkout's nearest release tag (`v1.2.0`, or
 `v1.2.0-3-g<commit>` when main has moved on since) and the pod runs it by
 digest, the same receipt Gojira gives every app it deploys. The UI footer and
 `/healthz` show the version; the closing message names the image, and so does
@@ -85,10 +92,10 @@ kubectl -n gojira get deploy gojira -o jsonpath='{.spec.template.spec.containers
 `:dev` is kept as a floating alias of the latest build. Releases are cut on
 the repo with `make release VERSION=vX.Y.Z` (see CONTRIBUTING.md).
 
-It is safe to rerun. Rerunning is also how you upgrade and how you change any
-value in `gojira.env`. On a rerun terraform takes seconds, and it will not
-delete or replace anything: if a change would, `make install` stops and
-names what, for you to review.
+It is safe to rerun. Rerunning is how you change any value in `gojira.env`,
+and one way to upgrade (the other is a button: "Upgrading Gojira" below). On
+a rerun terraform takes seconds, and it will not delete or replace anything:
+if a change would, `make install` stops and names what, for you to review.
 
 In a project that has never used Cloud Build, the first build is refused for
 about a minute after the API is enabled. The script waits and retries; you
@@ -347,6 +354,45 @@ unseal and front with an identity proxy, and
 on a Standard cluster of its own. Reach for them when you have several
 teams, secrets that must rotate, or an estate to watch; a first install
 needs neither.
+
+---
+
+## Upgrading Gojira
+
+The Clusters page carries a card above the cluster table: *Gojira v1.6.2 runs
+here; v1.7.0 is the newest release*, with an **Upgrade to v1.7.0** button and
+a link to the release notes. The newest release is read from
+`ghcr.io/tenishai/gojira`, where every `vX.Y.Z` tag publishes the image
+(`GOJIRA_RELEASES` in `gojira.env` points a fork elsewhere). Pressing it:
+
+1. copies `ghcr.io/tenishai/gojira:v1.7.0` into the registry your Deployment
+   already pulls from and reads the digest back;
+2. records who pressed, from what, to what (`gojira.upgrade` in the events);
+3. sets `GOJIRA_VERSION` in the `gojira-install` ConfigMap and the
+   Deployment's image to `…/gojira:v1.7.0@sha256:<digest>`, as its own
+   ServiceAccount through the Role in `deploy/rbac.yaml`, which admits those
+   two objects and nothing else.
+
+The pod rolls (the page may not answer for a minute; the card polls and the
+page reloads when the new pod is up), the new pod runs its migrations at boot
+as every version has, and `/healthz` and the footer say v1.7.0. The card then
+offers **Back to v1.6.2**: the same press with the previous version is the
+rollback. Nothing else of the install changes: the Secret, the data volume,
+the front door and every knob stay as they were. A release whose
+`### Upgrading` notes name a new knob or a changed manifest still wants one
+`make install` afterwards; the card's link to the notes is there so you see
+that before pressing.
+
+Refused, with a sentence on the page: a version that is not published, the
+version already running, a press while one is in flight, an install made by
+hand (no `gojira-install` ConfigMap), and a Gojira not running in a cluster
+(a laptop `make run`). The first upgrade through the card needs the Role,
+which `make install` from a release at or after this one applies.
+
+For a machine: `GET /api/v1/gojira` returns the card (`version`, `newest`,
+`offer`, `previous`, `in_flight`) and `POST /api/v1/gojira/upgrade
+{"version": "v1.7.0"}` is the press (202, or 422 with the sentence), both
+with the bearer token.
 
 ---
 
