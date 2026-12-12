@@ -53,3 +53,19 @@ def test_crane_is_pinned_by_release_and_checksum():
     sums = re.findall(r"sum=([0-9a-f]{64})", text)
     assert len(sums) == 2, "one sha256 per architecture"
     assert "sha256sum -c" in text
+
+
+def test_every_scan_waiver_names_one_finding_in_one_binary_by_any_of_its_ids():
+    """A waiver in .grype.yaml is one CVE in one binary's path, and follows the
+    finding's aliases: grype's database names a finding by whichever provider's
+    record is primary that day (the v1.7.0 release scan reported GO-2026-6865 as
+    GHSA-fpmh-frq8-7rj8), the CVE is the id every record lists as an alias, and
+    a rule without include-aliases matches only the id it names."""
+    import yaml
+
+    rules = yaml.safe_load((DOCKERFILE.parent / ".grype.yaml").read_text())["ignore"]
+    assert rules, "the file is the record of what the image knowingly carries"
+    for rule in rules:
+        assert re.fullmatch(r"CVE-\d{4}-\d+", rule["vulnerability"]), rule
+        assert rule["include-aliases"] is True, rule
+        assert rule["package"]["location"].startswith("/"), rule
