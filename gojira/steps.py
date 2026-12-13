@@ -1786,7 +1786,19 @@ class WriteContract:
         workdir = _workdir(ctx)
         workdir.mkdir(parents=True, exist_ok=True)
         (workdir / "gojira.yaml").write_text(ctx.app.contract or "")
-        return str(workdir / "gojira.yaml")
+        # The app's own k8s/base files, listed in a kustomization the way a
+        # repository lists them: GenerateArtifacts keeps every listed file that
+        # it does not render itself (preserve_resources), as it does for a repo.
+        files = ctx.app.base_files
+        if files:
+            base = workdir / "k8s" / "base"
+            base.mkdir(parents=True, exist_ok=True)
+            for name, text in files.items():
+                (base / name).write_text(text)
+            (base / "kustomization.yaml").write_text(yaml.safe_dump(
+                {"apiVersion": "kustomize.config.k8s.io/v1beta1", "kind": "Kustomization",
+                 "resources": sorted(files)}, sort_keys=False))
+        return str(workdir / "gojira.yaml") + (f" + {len(files)} base files" if files else "")
 
 
 def ensure_copied(gcp: GCPClient, image: str, target_repo: str) -> tuple[str, str]:

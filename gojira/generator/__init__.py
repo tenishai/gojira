@@ -1063,6 +1063,51 @@ def seed_needs(needs: dict) -> dict:
     return read
 
 
+BASE_FILE_MAX = 32
+BASE_FILE_MAX_BYTES = 64 * 1024
+
+
+def check_base_files(base_files: dict) -> None:
+    """Refuse a contract app's base file (issue #198) that is not a plain
+    `<name>.yaml` holding named, namespaced Kubernetes objects. These are the
+    files a repository keeps in `k8s/base` beside what Gojira renders (a
+    PersistentVolumeClaim, a ServiceAccount with its annotation, an
+    ExternalSecret, a second Deployment); for an app without a repository
+    they travel with the contract. Cluster-scoped objects are refused for the
+    reason a repository's are (`cluster_roles:` is the way to cluster
+    access). Two files naming one object are refused: kustomize would."""
+    if not isinstance(base_files, dict):
+        raise ValueError("base_files must map a file name to its text")
+    if len(base_files) > BASE_FILE_MAX:
+        raise ValueError(f"base_files: at most {BASE_FILE_MAX} files")
+    seen: dict[tuple[str, str], str] = {}
+    for name, text in base_files.items():
+        if not isinstance(name, str) or not SEED_FILE_NAME.fullmatch(name) or name == "kustomization.yaml":
+            raise ValueError(f"base_files: {name!r} is not a plain <name>.yaml for k8s/base")
+        if not isinstance(text, str) or len(text.encode()) > BASE_FILE_MAX_BYTES:
+            raise ValueError(f"base_files: {name} must be text of at most {BASE_FILE_MAX_BYTES} bytes")
+        try:
+            docs = [d for d in yaml.safe_load_all(text) if d is not None]
+        except (yaml.YAMLError, RecursionError) as exc:
+            raise ValueError(f"base_files: {name} is not YAML") from exc
+        if not docs or not all(isinstance(d, dict) and isinstance(d.get("kind"), str) for d in docs):
+            raise ValueError(f"base_files: {name} must hold Kubernetes objects")
+        for doc in docs:
+            if doc["kind"] in CLUSTER_SCOPED_KINDS:
+                raise ValueError(
+                    f"base_files: {name} holds a {doc['kind']}, which is cluster-scoped: keep k8s/base to "
+                    "namespaced objects; for cluster access the operator applies the ClusterRole and the "
+                    "contract names it in `cluster_roles:`"
+                )
+            meta = doc.get("metadata")
+            obj = meta.get("name") if isinstance(meta, dict) else None
+            if not isinstance(obj, str) or not obj:
+                raise ValueError(f"base_files: {name}: every object needs metadata.name")
+            if (doc["kind"], obj) in seen:
+                raise ValueError(f"base_files: {name} and {seen[(doc['kind'], obj)]} both hold {doc['kind']} {obj}")
+            seen[(doc["kind"], obj)] = name
+
+
 def check_seed_files(base_files: dict) -> None:
     """Refuse a seed file that is not a plain `<name>.yaml` holding named
     core objects of the kinds a seed may add (`SEED_KINDS`): the objects a

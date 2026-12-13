@@ -71,6 +71,10 @@ def init_db(engine) -> None:
         with engine.begin() as conn:
             conn.execute(text("ALTER TABLE apps ADD COLUMN contract TEXT"))
         log.info("migrated apps table: added contract")
+    if "base_files_json" not in cols:
+        with engine.begin() as conn:
+            conn.execute(text("ALTER TABLE apps ADD COLUMN base_files_json TEXT"))
+        log.info("migrated apps table: added base_files_json")
     if not _nullable(insp, "apps", "repo_full_name"):
         _relax_repo_full_name(engine)
         log.info("migrated apps table: repo_full_name is nullable")

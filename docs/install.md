@@ -347,7 +347,10 @@ sets storage limits itself. The capture PR records them too.
   rollback to a commit, a revert pull request, a release tag, and drift
   capture (a later increment gives it a Converge press). Everything the
   contract knows applies: `identity:`, `cluster_roles`, `namespace_labels`,
-  `secrets_from`, `data_mount`, `overrides`.
+  `secrets_from`, `data_mount`, `overrides`. What a repository would keep in
+  `k8s/base` beside the render (the PVC a `data_mount:` names, a
+  ServiceAccount, an ExternalSecret) goes beside the contract as
+  `base_files: {"pvc.yaml": "<text>"}`, namespaced objects only.
 - **Files beside the image** (`bundle_image: <registry>/<path>:<tag>`): an
   OCI image mounted read-only at `/bundle` as an image volume, so a change
   to those files is a publish and a restart, not a build. Needs Kubernetes

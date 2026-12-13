@@ -111,6 +111,9 @@ class App(Base):
     # (`repo_full_name` is ""), no setup PR and no Actions run: Gojira renders
     # this, copies the image it names and applies the result itself.
     contract: Mapped[str | None] = mapped_column(Text)
+    # The files such an app keeps in k8s/base beside what Gojira renders (a
+    # PVC, a ServiceAccount, an ExternalSecret), as {name: text}; JSON.
+    base_files_json: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(default=utcnow, server_default=func.now())
 
     environments: Mapped[list["Environment"]] = relationship(
@@ -120,6 +123,15 @@ class App(Base):
         back_populates="app", order_by="ProvisionStep.id"
     )
     events: Mapped[list["Event"]] = relationship(back_populates="app")
+
+    @property
+    def base_files(self) -> dict[str, str]:
+        import json
+        try:
+            files = json.loads(self.base_files_json or "{}")
+        except ValueError:
+            return {}
+        return files if isinstance(files, dict) else {}
 
     @property
     def has_repo(self) -> bool:
