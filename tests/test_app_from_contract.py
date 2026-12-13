@@ -397,3 +397,26 @@ def test_an_old_deadline_with_every_replica_serving_is_not_a_failed_deploy(sessi
         service.run_provision(s, app, clients, Config())
         s.refresh(app)
         assert app.status == outcome
+
+def test_a_contract_app_with_an_identity_runs_as_it(session_factory, clients, monkeypatch):
+    """A repository's CI annotates the pod's ServiceAccount with its Google
+    account at deploy time; a contract app has no CI. Without the annotation in
+    what Gojira applies, kobo's pod ran as the bare pool identity and every
+    bucket call was a 403 (the stranger run of 2026-12-13)."""
+    def render(overlay):
+        return [{"kind": "ServiceAccount", "apiVersion": "v1", "metadata": {"name": "hello"}},
+                {"kind": "Deployment", "metadata": {"name": "hello"}}]
+
+    monkeypatch.setattr(steps_mod, "kustomize_build", render)
+    contract = CONTRACT + "identity: {gcp_roles: [roles/storage.admin]}\n"
+    app_id = _connect(session_factory, _cluster(session_factory), contract=contract)
+    config = Config.model_validate({"iam": {"grantable_roles": "roles/storage.admin"}})
+    with session_factory() as s:
+        app = s.get(App, app_id)
+        service.run_provision(s, app, clients, config)
+        s.refresh(app)
+        assert app.status == AppStatus.ACTIVE, [(r.step_name, r.error) for r in app.steps if r.error]
+    applied = [d for m in clients.kubectl_for.by_cluster["dev"].applied for d in yaml.safe_load_all(m) if d]
+    sa = next(d for d in applied if d["kind"] == "ServiceAccount" and d["metadata"]["name"] == "hello")
+    gsa = sa["metadata"]["annotations"]["iam.gke.io/gcp-service-account"]
+    assert gsa.endswith("@proj-a.iam.gserviceaccount.com")

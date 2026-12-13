@@ -1,7 +1,7 @@
 ---
 card: arch-card:gojira-provisioner-steps
 updated: 2026-12-13
-anchor: gojira/steps.py sha=d9c3642d0dbf7cd2d9999d467887a4e8303a4730
+anchor: gojira/steps.py sha=d9e3de9e2cc9222ea8a84632166c18eadbec65b5
 ---
 # provisioner-steps — the idempotent scoped step engine (Deploy loop)
 
@@ -85,3 +85,5 @@ registry; `pin_and_apply`: overlay pinned, applied, roll waited; Event
 CHANGE 2026-12-13: steps.py — `WriteContract` also writes the app's `base_files` into k8s/base with a kustomization listing them; `GenerateArtifacts` keeps them (preserve_resources) exactly as it keeps a repository's app-authored base files.
 
 CHANGE 2026-12-13: steps.py — `pin_and_apply` reads a 'progress deadline' failure against the Deployment's status (`_all_replicas_serving`): every replica updated and ready means the deadline was an earlier roll's.
+
+CHANGE 2026-12-13: steps.py — `pin_and_apply(run_identity=(ksa, gsa))` puts the Workload Identity annotation on the ServiceAccount in what a contract app's deploy applies (`run_identity_for` reads EnsureRunIdentity's record); a repo's CI still annotates at deploy time.

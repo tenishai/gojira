@@ -15,6 +15,15 @@ All notable changes to Gojira are documented here. The format loosely follows
   no new roll. With every replica of the current spec updated and ready, the
   deploy now stands; one short is still a failure.
 
+- **An app deployed from a contract runs as its identity.** For an app with
+  `identity:`, the pod's ServiceAccount gets its Google account annotation from
+  a step in the generated CI workflow. An app with no repository has no CI, so
+  the annotation never landed: kobo's pod ran as the bare Workload Identity
+  pool, with none of its roles, and every bucket call was a 403 (the stranger
+  run of 2026-12-13). The deploy step and the upgrade press now put the
+  annotation on the ServiceAccount in what they apply, so the pod starts as
+  its account.
+
 ## [v1.8.1] - 2026-12-13
 
 ### Added
