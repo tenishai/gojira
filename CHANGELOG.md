@@ -6,6 +6,8 @@ All notable changes to Gojira are documented here. The format loosely follows
 
 ## [Unreleased]
 
+## [v1.8.0] - 2026-12-13
+
 ### Added
 
 - **An app without a repository: Gojira deploys it itself** (issue #198,
