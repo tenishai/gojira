@@ -294,3 +294,42 @@ def test_the_self_upgrade_role_admits_only_the_two_objects_the_code_patches():
     assert container["name"] == selfupgrade.CONTAINER
     assert any(e.get("configMapRef", {}).get("name") == selfupgrade.CONFIGMAP for e in container["envFrom"])
     assert f"{selfupgrade.VERSION_KEY}=" in BOOTSTRAP, "bootstrap writes the version line the upgrade patches"
+
+
+FAKE_CRANE_COPY = r"""#!/usr/bin/env bash
+n=$(( $(cat "$STATE" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$STATE"
+case "$MODE" in
+  drop) [ $n -lt 2 ] && { echo 'Error: Patch "https://us-east4-docker.pkg.dev/...": stream error: stream ID 21; PROTOCOL_ERROR; received from peer' >&2; exit 1; }
+        echo copied ;;
+  down) echo "Error: GET https://ghcr.io/v2/: 503" >&2; exit 1 ;;
+esac
+"""
+
+
+def _run_copy(tmp_path, mode: str) -> tuple[int, int]:
+    """Run bootstrap's copy function (scripts/image.sh) against a fake crane."""
+    import os
+    import subprocess
+
+    script = IMAGE_SH.replace("sleep 10", "sleep 0") + '\ncopy_release_image "ghcr.io/a/gojira:v1@sha256:aa" "r/gojira:v1"\n'
+    bindir = tmp_path / "bin"
+    bindir.mkdir(parents=True)
+    (bindir / "crane").write_text(FAKE_CRANE_COPY)
+    (bindir / "crane").chmod(0o755)
+    state = tmp_path / "calls"
+    env = {"PATH": f"{bindir}:{os.environ['PATH']}", "MODE": mode, "STATE": str(state)}
+    done = subprocess.run(["bash", "-euo", "pipefail", "-c", script], env=env, capture_output=True, text=True)
+    return done.returncode, int(state.read_text())
+
+
+def test_a_dropped_upload_stream_does_not_fail_the_install(tmp_path):
+    """The first v1.8.0 install on dev died when Artifact Registry dropped an
+    HTTP/2 upload stream mid-copy; nothing was applied and a rerun finished.
+    The copy is idempotent, so the install tries it again itself."""
+    assert _run_copy(tmp_path / "drop", "drop") == (0, 2)
+    assert "copy_release_image" in BOOTSTRAP and "\n  crane copy " not in BOOTSTRAP
+
+
+def test_a_copy_that_keeps_failing_stops_after_three_attempts(tmp_path):
+    assert _run_copy(tmp_path / "down", "down") == (1, 3)
+
