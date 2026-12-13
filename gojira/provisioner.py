@@ -275,7 +275,7 @@ def provision_app(
             app=app, config=config, clients={"gcp": gcp},
             project=scope, environments=envs,
         )
-        if not absorb(ProvisionEngine(per_project_steps()).run(session, ctx, scope.project)):
+        if not absorb(ProvisionEngine(per_project_steps(app)).run(session, ctx, scope.project)):
             return aggregate
 
     # per-environment cluster setup — once per env
@@ -285,7 +285,7 @@ def provision_app(
             clients={"kubectl": kubectl_for(env.cluster), "gcp": gcp},
             environment=env, environments=envs,
         )
-        if not absorb(ProvisionEngine(per_env_steps()).run(session, ctx, env.name)):
+        if not absorb(ProvisionEngine(per_env_steps(app)).run(session, ctx, env.name)):
             return aggregate
 
     # per-app repo flow — once, unscoped
@@ -296,7 +296,7 @@ def provision_app(
         clients={"gcp": gcp, "github": github, "kubectl_for": kubectl_for},
         environments=envs, workdir=workdir,
     )
-    if not absorb(ProvisionEngine(per_app_steps()).run(session, ctx)):
+    if not absorb(ProvisionEngine(per_app_steps(app)).run(session, ctx)):
         return aggregate
 
     # per-environment observe — after the repo flow (the contract must exist

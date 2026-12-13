@@ -28,6 +28,7 @@ SEAMS → card:
 - drift-capture  gojira/drift.py, gojira/drift_scan.py  (allowlist-projection semantic diff — the Capture loop) → docs/arch/drift-capture.md
 - rightsize-ingest  gojira/sizing/service.py, recommender.py, profile.py  (evidence ingest + recommendation — the Rightsize loop; cross-repo contract with gojira-sizing-agent) → docs/arch/rightsize-ingest.md
 - auth  gojira/web/auth.py, gojira/config.py  (three independent auth mechanisms, do not conflate them) → docs/arch/auth.md
+- app-from-contract  gojira/steps.py (WriteContract, DeployContract, ensure_copied, pin_and_apply), gojira/service.py (connect_image_app, set_contract)  (an app deployed from a stored contract, no repository; issue #198) → uncarded, see the CHANGE line in provisioner-steps
 - observe-noto  gojira/steps.py (ObserveApp), gojira/config.py (ObserveConfig), gojira/web/metrics.py  (cross-repo contract with sibling repo noto, formerly argus) → docs/arch/observe-noto.md
 - (uncarded) gojira/generator/__init__.py — Jinja2 render of CI workflows + Kustomize
   manifests from opinions+config. **Declared stable surface** (agora#74, 2026-12-07):

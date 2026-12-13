@@ -1,7 +1,7 @@
 ---
 card: arch-card:gojira-provisioner-steps
-updated: 2026-12-09
-anchor: gojira/steps.py sha=5333127e01f0977133c173e2c83ede568a263890
+updated: 2026-12-13
+anchor: gojira/steps.py sha=3fd578d6d2ad00d76448d56edd79ba030f45a35d
 ---
 # provisioner-steps — the idempotent scoped step engine (Deploy loop)
 
@@ -17,7 +17,7 @@ OPS / FLOW: `provision_app` runs four engine passes, each over its own
 once per distinct GCP project (`steps.per_project_steps()`: APIs, SA, WIF
 pool/provider, repo binding, IAM roles, Artifact Registry); (2) per-env
 cluster setup (`per_env_steps()`); (3) per-app repo flow — once, unscoped
-(`per_app_steps()`: generator render, the run-identity and cluster-role grants the contract asks for, repo variables, setup PR, optional merge); (4) per-env observe
+(`per_app_steps(app)`: generator render, the run-identity and cluster-role grants the contract asks for, repo variables, setup PR, optional merge); (4) per-env observe
 — AFTER (3), since it needs the contract in the working tree
 (`observe_steps()`, see observe-noto card). Ledger rows key as
 `{step.name}@{scope_key}`, so one step name run for several
@@ -71,3 +71,13 @@ CHANGE 2026-11-18: `Cluster.access` (dns | internal): `ensure_cluster_dns_access
 CHANGE 2026-11-23: `set_repo_variables` owns `GOJIRA_CI_RUNNER` (was the plain `CI_RUNNER`) and now takes away what it no longer wants (issue #155): the runner variable when `ci.runner` is empty or the repo is public, and an old `CI_RUNNER` that still equals this install's runner. `GitHubClient` gained `delete_repo_variable` and `repo_is_public`; `build_spec` sets `GeneratorSpec.public_repo` from the latter (private when GitHub can't be asked), and the workflow templates render `runs-on: ubuntu-latest` outright for a public repo.
 CHANGE 2026-12-08: `generate_artifacts` refuses `releases:` without `image:` (#182): the key names where a published image's new versions come from, which a built repo has no use for. `GeneratorSpec.releases` round-trips through `read_app_needs`; the app page's picker (`service.releases_view`) and the mirror step in `service.upgrade_image` read it.
 CHANGE 2026-12-09: mypy runs in `make check` and CI (#190). Per-env steps read the checkout through `_workdir(ctx)` beside `_env(ctx)` (the observe step did `ctx.workdir / ...` on an Optional); `MergeSetupPr.apply` raises when no setup PR is recorded; `ProvisionContext.spec` is typed as the `GeneratorSpec` it holds. No behaviour change on a healthy run.
+
+CHANGE 2026-12-13: steps.py — an app without a repository (issue #198). The
+three list functions take the app: `per_project_steps(app)` = APIs + registry
+only, `per_env_steps(app)` drops the promote-reader grant, `per_app_steps(app)`
+= `WriteContract` (the stored `App.contract` becomes the working tree's
+gojira.yaml) → `GenerateArtifacts` → the identity/cluster-role/label steps →
+`DeployContract` (`ensure_copied`: the image by digest into each env's
+registry; `pin_and_apply`: overlay pinned, applied, roll waited; Event
+`app.deployed` per env, gated envs skipped). `pin_and_apply` is shared with
+`service.upgrade_image`. `Names.for_project` tolerates a missing repo owner.

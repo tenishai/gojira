@@ -18,6 +18,17 @@
       </select>
       <label class="muted">…or enter manually (e.g. an org repo not listed above)</label>
       <input name="repo_manual" placeholder="owner/repo" autocomplete="off">
+      <details>
+        <summary class="muted">…or paste a contract instead of a repo: Gojira deploys the image it names itself</summary>
+        <p class="muted">No repository, no setup PR, no Actions run. The contract must carry
+          <span class="mono">image:</span> (a published image); the class below is used when it names none.</p>
+        <textarea name="contract" rows="12" class="mono" spellcheck="false" placeholder="app: hello
+class: web
+image: ghcr.io/example/hello:v1.0.0
+releases: ghcr.io/example/hello
+health: /health
+port: 8080"></textarea>
+      </details>
 
       <label>Workload class</label>
       <select name="workload_class">

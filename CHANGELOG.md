@@ -6,6 +6,26 @@ All notable changes to Gojira are documented here. The format loosely follows
 
 ## [Unreleased]
 
+### Added
+
+- **An app without a repository: Gojira deploys it itself** (issue #198,
+  the second half of #178). `POST /api/v1/apps` takes `contract` (the
+  gojira.yaml text) in place of `repo_full_name`, and the Connect page takes
+  it pasted. The contract is stored on the app; a provision writes it into
+  the working tree, renders it with the same generator every repository goes
+  through, copies the image it names into each environment's registry by
+  digest, applies the overlay pinned to that digest and waits for the roll.
+  One `deploy` step replaces prepare-workdir, open-PR and merge-PR; the
+  WIF, IAM-role, repo-variable and promote-reader steps do not run, since
+  they served the CI run's identity. The pod's own identity, cluster roles,
+  namespace labels and observe are unchanged. The image picker lands its
+  pin in the stored contract; **Apply a new contract** (and
+  `PUT /api/v1/apps/{id}/contract`) stores new words and provisions again.
+  Receipts are `app.deployed` events; the page shows the contract. Redeploy,
+  rollback-to-a-commit, revert PR and release tag are refused with a sentence
+  for such an app; drift scans skip it. `apps.repo_full_name` becomes
+  nullable (SQLite rebuilds the table on first start; Postgres alters it).
+
 ## [v1.7.1] - 2026-12-12
 
 ### Fixed

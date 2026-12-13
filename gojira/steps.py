@@ -13,6 +13,7 @@ gated production target.
 """
 
 import json
+import re
 import logging
 import shutil
 import time
@@ -48,7 +49,7 @@ from gojira.github import (
     merge_refused,
 )
 from gojira.k8s import K8sError, KubectlClient, kustomize_build
-from gojira.models import App, AppStatus, Environment
+from gojira.models import App, AppStatus, Environment, Event
 from gojira.opinions import WORKLOAD_CLASSES, load_sizing
 from gojira.provisioner import ProvisionContext, Step
 
@@ -93,7 +94,7 @@ class Names:
     @classmethod
     def for_project(cls, app: App, project: str, ar_repo: str) -> "Names":
         account_id = f"{app.name}-deploy"
-        owner, _, _ = app.repo_full_name.partition("/")
+        owner, _, _ = (app.repo_full_name or "").partition("/")  # no repository: no owner (#198)
         # ar_repo is "<location>-docker.pkg.dev/<project>/<repo>"
         host, _, path = ar_repo.partition("/")
         ar_location = host.removesuffix("-docker.pkg.dev")
@@ -1175,7 +1176,7 @@ def build_spec(ctx: ProvisionContext, gcp: GCPClient) -> GeneratorSpec:
         )
     return GeneratorSpec(
         app=ctx.app.name,
-        repo_full_name=ctx.app.repo_full_name,
+        repo_full_name=ctx.app.repo_full_name or "",  # "" for an app deployed from a contract (#198)
         workload_class=ctx.app.workload_class,
         environments=env_specs,
         # The platform's architecture: what the runners build and the
@@ -1192,6 +1193,8 @@ def _repo_is_public(ctx: ProvisionContext) -> bool:
     #155). When GitHub cannot be asked, assume private: that keeps an install's
     in-network runner for the repos it was set up for, and a public repo's
     workflow still falls back to ubuntu-latest once its variable is removed."""
+    if not ctx.app.has_repo:
+        return False  # no repository, no workflow: the runner question never arises
     try:
         return _github(ctx).repo_is_public(ctx.app.repo_full_name)
     except Exception as exc:
@@ -1215,8 +1218,12 @@ def _workdir(ctx: ProvisionContext) -> Path:
 # --- scope sequences ---------------------------------------------------------
 
 
-def per_project_steps() -> list[Step]:
-    """Identity: SA, WIF pool/provider, repo binding, IAM roles, Artifact Registry."""
+def per_project_steps(app: App | None = None) -> list[Step]:
+    """Identity: SA, WIF pool/provider, repo binding, IAM roles, Artifact Registry.
+    An app without a repository (issue #198) has no CI run to give an identity
+    to: it needs the APIs and the registry its image is copied into, nothing else."""
+    if app is not None and not app.has_repo:
+        return [EnsureApisEnabled(), EnsureArtifactRepo()]
     return [
         EnsureApisEnabled(),
         EnsureServiceAccount(),
@@ -1366,8 +1373,11 @@ def observe_steps() -> list[Step]:
     return [ObserveApp()]
 
 
-def per_env_steps() -> list[Step]:
-    """Per-environment cluster setup: DNS access for CI, namespace, promote grant."""
+def per_env_steps(app: App | None = None) -> list[Step]:
+    """Per-environment cluster setup: DNS access for CI, namespace, promote grant.
+    The promote grant is the CI identity's; an app without a repository has none."""
+    if app is not None and not app.has_repo:
+        return [EnsureClusterDnsAccess(), EnsureNamespace()]
     return [EnsureClusterDnsAccess(), EnsureNamespace(), GrantPromoteSourceReader()]
 
 
@@ -1747,8 +1757,140 @@ class SetRepoVariables:
             raise
 
 
-def per_app_steps() -> list[Step]:
-    """The repo flow: clone, render artifacts, the runner variable, open the setup PR, optionally merge it."""
+# --- an app without a repository (issue #198) -------------------------------
+
+_REF = re.compile(r"^(?P<repo>[^@:]+(?::\d+/[^@:]+)?)(?::(?P<tag>[^@]+))?(?:@(?P<digest>sha256:[0-9a-f]{64}))?$")
+
+
+def split_image_ref(ref: str) -> tuple[str, str, str]:
+    """`(repository, tag, digest)` of any image reference, each "" when absent."""
+    m = _REF.match(ref.strip())
+    if m is None:
+        return ref.strip(), "", ""
+    return m.group("repo"), m.group("tag") or "", m.group("digest") or ""
+
+
+class WriteContract:
+    """The stored contract becomes the working tree's gojira.yaml, where
+    GenerateArtifacts reads a repository's. Nothing is cloned."""
+
+    name = "write_contract"
+    ephemeral = True
+
+    def check(self, ctx: ProvisionContext) -> str | None:
+        return None
+
+    def apply(self, ctx: ProvisionContext) -> str:
+        if not (ctx.app.contract or "").strip():
+            raise ValueError(f"{ctx.app.name} has no repository and no contract: nothing to deploy")
+        workdir = _workdir(ctx)
+        workdir.mkdir(parents=True, exist_ok=True)
+        (workdir / "gojira.yaml").write_text(ctx.app.contract or "")
+        return str(workdir / "gojira.yaml")
+
+
+def ensure_copied(gcp: GCPClient, image: str, target_repo: str) -> tuple[str, str]:
+    """The contract's image, present in the install's registry at `target_repo`
+    by digest: `(tag, digest)`. A reference without a digest is resolved where
+    it is published, so what is applied is exactly what was asked for."""
+    repo, tag, digest = split_image_ref(image)
+    if not digest:
+        digest = gcp.image_digest(repo, tag) or ""
+        if not digest:
+            raise ValueError(f"{image} is not published: {repo} has no tag {tag or '(none)'}")
+    tag = tag or digest[7:19]
+    if repo != target_repo and gcp.image_digest(target_repo, tag) != digest:
+        gcp.copy_image(f"{repo}@{digest}", f"{target_repo}:{tag}")
+        got = gcp.image_digest(target_repo, tag)
+        if got != digest:
+            raise ValueError(
+                f"the copy of {tag} into {target_repo} resolves to {got or 'nothing'}, not {digest}: "
+                "refusing to deploy what was not asked for"
+            )
+    return tag, digest
+
+
+def pin_and_apply(
+    workdir: Path, env: Environment, target_repo: str, tag: str, digest: str,
+    kubectl: KubectlClient, app: App, render=None, timeout_seconds: int = 600,
+) -> str | None:
+    """Pin the environment's overlay to `target_repo:tag@digest`, apply what it
+    renders, wait for the roll. The failure sentence when the roll did not
+    finish, else None. Shared by the deploy step and the upgrade press."""
+    render = render or kustomize_build
+    overlay = workdir / "k8s" / "overlays" / env.name
+    kust_path = overlay / "kustomization.yaml"
+    kust = yaml.safe_load(kust_path.read_text()) or {}
+    kust["images"] = [{"name": "gojira-app", "newName": target_repo, "newTag": tag, "digest": digest}]
+    kust_path.write_text(yaml.safe_dump(kust, sort_keys=False))
+    docs = render(overlay)
+    if not docs:
+        raise ValueError(f"k8s/overlays/{env.name} renders no objects — refusing an empty apply")
+    kubectl.apply(yaml.safe_dump_all(docs, sort_keys=False))
+    if app.workload_class == "cron":
+        return None
+    return kubectl.rollout_status(env.namespace, app.name, timeout_seconds)
+
+
+class DeployContract:
+    """Gojira deploys the app itself: the image the contract names is copied
+    into each environment's registry by digest, the rendered overlay is
+    applied with that digest pinned, and the roll is waited for. Every
+    environment the promotion gate does not hold; the receipt is an Event per
+    environment. Runs on every provision: `kubectl apply` is idempotent, and
+    a changed contract is exactly what a new provision is for."""
+
+    name = "deploy"
+    ephemeral = True
+
+    def check(self, ctx: ProvisionContext) -> str | None:
+        return None
+
+    def apply(self, ctx: ProvisionContext) -> str:
+        spec = _app_spec(ctx)
+        image = spec.published_image
+        if not image:
+            raise ValueError(
+                f"{ctx.app.name}'s contract names no image: an app without a repository is deployed "
+                "from a published image (`image:`)"
+            )
+        gcp = _gcp(ctx)
+        kubectl_for = ctx.clients["kubectl_for"]
+        ordered = order_by_promotion(ctx.environments)
+        plan = promotion_plan(ordered)
+        refs: list[str] = []
+        for env in ordered:
+            if plan[env.id].gated:
+                refs.append(f"{env.name}: waits for a promote press")
+                continue
+            target_repo = f"{env.cluster.ar_repo}/{ctx.app.name}"
+            tag, digest = ensure_copied(gcp, image, target_repo)
+            failure = pin_and_apply(_workdir(ctx), env, target_repo, tag, digest, kubectl_for(env.cluster), ctx.app)
+            pinned = f"{target_repo}:{tag}@{digest}"
+            if failure:
+                ctx.app.events.append(Event(type="app.deploy_failed", payload_json=json.dumps({
+                    "environment": env.name, "image": pinned, "error": failure,
+                })))
+                raise RuntimeError(f"{env.name}: {tag} is applied but the rollout did not finish: {failure}")
+            ctx.app.events.append(Event(type="app.deployed", payload_json=json.dumps({
+                "environment": env.name, "image": pinned, "digest": digest,
+                "contract_fingerprint": contract_fingerprint(ctx.app.contract or ""),
+            })))
+            refs.append(f"{env.name}: {pinned}")
+        return "; ".join(refs)
+
+
+def per_app_steps(app: App | None = None) -> list[Step]:
+    """The repo flow: clone, render artifacts, the runner variable, open the
+    setup PR, optionally merge it. For an app without a repository (issue
+    #198): the stored contract, the render, the pod's identity, and the deploy
+    Gojira does itself."""
+    if app is not None and not app.has_repo:
+        return [
+            WriteContract(), GenerateArtifacts(),
+            EnsureRunIdentity(), GrantRunRoles(), BindRunWorkloadIdentity(), BindClusterRoles(),
+            LabelNamespaces(), DeployContract(),
+        ]
     return [
         PrepareWorkdir(), GenerateArtifacts(),
         EnsureRunIdentity(), GrantRunRoles(), BindRunWorkloadIdentity(), BindClusterRoles(),
