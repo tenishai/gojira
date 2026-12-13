@@ -6,6 +6,8 @@ All notable changes to Gojira are documented here. The format loosely follows
 
 ## [Unreleased]
 
+## [v1.8.2] - 2026-12-13
+
 ### Fixed
 
 - **An old rollout deadline is not a failed deploy.** When an earlier roll ran
