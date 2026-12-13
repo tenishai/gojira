@@ -1857,7 +1857,25 @@ def pin_and_apply(
     kubectl.apply(yaml.safe_dump_all(docs, sort_keys=False))
     if app.workload_class == "cron":
         return None
-    return kubectl.rollout_status(env.namespace, app.name, timeout_seconds)
+    failure = kubectl.rollout_status(env.namespace, app.name, timeout_seconds)
+    if failure and "progress deadline" in failure and _all_replicas_serving(kubectl, env.namespace, app.name):
+        # The Deployment still says an EARLIER roll ran out of time (cabal on the
+        # stranger run of 2026-12-13: its pod waited on a Secret, then started);
+        # an apply that changes nothing starts no new roll to clear that, and
+        # `rollout status` repeats it. The pods are the receipt, not the condition.
+        log.info("%s: rollout status repeats an old deadline, but every replica is up to date and ready", app.name)
+        return None
+    return failure
+
+
+def _all_replicas_serving(kubectl: KubectlClient, namespace: str, name: str) -> bool:
+    """Every replica of the Deployment's current spec is updated and ready."""
+    live = kubectl.get_resource(namespace, "deployment", name) or {}
+    want = int((live.get("spec") or {}).get("replicas", 1) or 0)
+    st = live.get("status") or {}
+    current = st.get("observedGeneration") == (live.get("metadata") or {}).get("generation")
+    return bool(want) and current and all(int(st.get(k) or 0) >= want
+                                          for k in ("updatedReplicas", "readyReplicas", "availableReplicas"))
 
 
 class DeployContract:

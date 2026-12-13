@@ -1,7 +1,7 @@
 ---
 card: arch-card:gojira-observe-noto
 updated: 2026-12-13
-anchor: gojira/steps.py sha=e282f774d6f36e953c6a96a705e9ef6a5309a587
+anchor: gojira/steps.py sha=d9e3de9e2cc9222ea8a84632166c18eadbec65b5
 anchor: gojira/web/metrics.py sha=77176d6ce0984db7bfb1f165a59f5299cd19b2a1
 ---
 # observe-noto — the cross-repo contract with sibling repo noto (named argus until 2026-10-12)
@@ -67,5 +67,7 @@ CHANGE 2026-12-09: mypy runs in `make check` and CI (#190). Per-env steps read t
 CHANGE 2026-12-13: steps.py — re-anchored for issue #198 (contract-deployed apps); the observe step is unchanged and runs for them too, since `WriteContract` leaves gojira.yaml in the working tree.
 
 CHANGE 2026-12-13: steps.py — re-anchored for base files on contract apps; observe unchanged.
+
+CHANGE 2026-12-13: steps.py — re-anchored for the stale-deadline check in pin_and_apply; observe unchanged.
 
 CHANGE 2026-12-13: steps.py — re-anchored for the contract-app identity annotation; observe unchanged.

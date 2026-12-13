@@ -379,6 +379,26 @@ def test_the_api_carries_base_files_with_a_contract(session_factory, clients):
     assert r.status_code == 422 and "go with a contract" in r.text
 
 
+@pytest.mark.parametrize("ready, outcome", [(2, AppStatus.ACTIVE), (1, AppStatus.FAILED)])
+def test_an_old_deadline_with_every_replica_serving_is_not_a_failed_deploy(session_factory, clients, ready, outcome):
+    """cabal on the stranger run: its first roll ran out of time while its pod
+    waited on a Secret; the pod then started, and the next provision's
+    `rollout status` repeated the old deadline. With every replica updated and
+    ready the deploy stands; with one short it is still a failure."""
+    app_id = _connect(session_factory, _cluster(session_factory))
+    k = FakeKubectlClient()
+    k.rollout_failure = 'error: deployment "hello" exceeded its progress deadline'
+    k.resources[("hello", "deployment", "hello")] = {
+        "metadata": {"generation": 3}, "spec": {"replicas": 2},
+        "status": {"observedGeneration": 3, "updatedReplicas": 2, "readyReplicas": ready, "availableReplicas": ready}}
+    clients.kubectl_for.by_cluster["dev"] = k
+    with session_factory() as s:
+        app = s.get(App, app_id)
+        service.run_provision(s, app, clients, Config())
+        s.refresh(app)
+        assert app.status == outcome
+
+
 def test_a_contract_app_with_an_identity_runs_as_it(session_factory, clients, monkeypatch):
     """A repository's CI annotates the pod's ServiceAccount with its Google
     account at deploy time; a contract app has no CI. Without the annotation in
