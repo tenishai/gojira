@@ -2,7 +2,7 @@
 {% block title %}{{ v.app.name }} · Gojira{% endblock %}
 {% block content %}
   <h1>{{ v.app.name }} <span class="badge b-{{ v.app.status }}">{{ v.app.status }}</span></h1>
-  <p class="muted mono">{{ v.app.repo_full_name }} · {{ v.app.workload_class }}</p>
+  <p class="muted mono">{% if v.app.has_repo %}{{ v.app.repo_full_name }}{% else %}deployed from a contract, no repository{% endif %} · {{ v.app.workload_class }}</p>
   {% if error %}<div class="card err">{{ error }}</div>{% endif %}
   {% if notice %}<div class="card">{{ notice }}</div>{% endif %}
 
@@ -23,7 +23,20 @@
   <h2>Provisioning</h2>
   {% include "_status.html" %}
 
-  {% if v.app.status == "active" %}
+  {% if not v.app.has_repo %}
+  <h2>Contract</h2>
+  <div class="card">
+    <p class="muted">Gojira deploys this app itself from the contract below: the image it names is
+      copied into the install's registry by digest and applied, with no repository, setup PR or
+      Actions run. Change it here and Provision again applies the new words.</p>
+    <form method="post" action="/apps/{{ v.app.id }}/contract" class="stack">
+      <textarea name="contract" rows="{{ (v.app.contract or '').count('\n') + 2 }}" class="mono" spellcheck="false">{{ v.app.contract or '' }}</textarea>
+      <button type="submit">Apply a new contract</button>
+    </form>
+  </div>
+  {% endif %}
+
+  {% if v.app.status == "active" and v.app.has_repo %}
   <h2>Deploy</h2>
   <div class="card">
     <p class="muted">Re-runs CI from the current default branch — same pipeline as a
@@ -33,6 +46,8 @@
       <button type="submit">Redeploy</button>
     </form>
   </div>
+  {% endif %}
+  {% if v.app.status == "active" %}
 
   <h2>Deploy history</h2>
   {% if v.upgrades %}
@@ -41,7 +56,7 @@
     <p><strong>{{ u.environment }}</strong> runs <span class="mono">{{ u.to }}</span>
       {% if u.actor %}since {{ u.actor }} pressed{% else %}since{% endif %}
       <span class="muted">({{ u.at }})</span>{% if u.from %}, before that <span class="mono">{{ u.from }}</span>{% endif %}.
-      The repo carries the pin; nothing was built and no run was waited for.</p>
+      {% if v.app.has_repo %}The repo carries the pin{% else %}The contract carries the pin{% endif %}; nothing was built and no run was waited for.</p>
     {% if u.from %}
     <form method="post" action="/apps/{{ v.app.id }}/image" style="display:inline">
       <input type="hidden" name="image" value="{{ u.from }}">
@@ -74,7 +89,8 @@
       Drift won't flag an image-only difference — this banner is the record.</p>
   </div>
   {% endif %}
-  {% if not show_history %}
+  {% if not v.app.has_repo %}
+  {% elif not show_history %}
   <div class="card">
     <p class="muted">Every green CI run is a receipt — its manifests plus the exact image
       digest built for that commit. <a href="/apps/{{ v.app.id }}?history=1">Show recent deploys</a>
@@ -173,7 +189,7 @@
   {% endfor %}
   {% endif %}
 
-  {% if v.environments | length > 1 %}
+  {% if v.app.has_repo and v.environments | length > 1 %}
   <h2>Release</h2>
   <div class="card">
     <p class="muted">Tag the default branch to promote: builds {{ v.environments[1].name }}, then

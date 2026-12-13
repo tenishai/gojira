@@ -22,7 +22,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from gojira import __version__, models, selfupgrade, service, webhooks
 from gojira.web import metrics, tracing
 from gojira.config import Config, load_config
-from gojira.generator import check_seed_files, seed_needs
+from gojira.generator import check_seed_files, read_app_class, seed_needs
 from gojira.opinions import WORKLOAD_CLASSES
 from gojira.service import ProvisionClients
 from gojira.web.auth import identity_from
@@ -221,16 +221,21 @@ def create_app(
             value = form.get(key)
             return value.strip() if isinstance(value, str) else ""
 
-        # repo: dropdown choice, overridden by a manual entry if the operator typed one
+        # repo: dropdown choice, overridden by a manual entry if the operator
+        # typed one; or a pasted contract, and Gojira deploys it itself (#198)
         repo = field("repo_manual") or field("repo_select")
-        if not repo:
-            return RedirectResponse("/connect?error=pick+a+repo", status_code=303)
-        existing = service.app_by_repo(session, repo)
-        if existing:  # already connected — take them to it rather than 500 on the unique constraint
-            return RedirectResponse(f"/apps/{existing.id}", status_code=303)
-        if not service.repo_can_be_deployed(request.app.state.clients.github, repo):
-            msg = f"{repo} {service.NOT_DEPLOYABLE}"
-            return RedirectResponse(f"/connect?error={msg}", status_code=303)
+        contract = field("contract")
+        if not repo and not contract:
+            return RedirectResponse("/connect?error=pick+a+repo+or+paste+a+contract", status_code=303)
+        if repo and contract:
+            return RedirectResponse("/connect?error=a+repo+or+a+contract%2C+not+both", status_code=303)
+        if repo:
+            existing = service.app_by_repo(session, repo)
+            if existing:  # already connected — take them to it rather than 500 on the unique constraint
+                return RedirectResponse(f"/apps/{existing.id}", status_code=303)
+            if not service.repo_can_be_deployed(request.app.state.clients.github, repo):
+                msg = f"{repo} {service.NOT_DEPLOYABLE}"
+                return RedirectResponse(f"/connect?error={msg}", status_code=303)
         name = field("name")
         if not name:
             return RedirectResponse("/connect?error=app+name+is+required", status_code=303)
@@ -246,21 +251,30 @@ def create_app(
             env_map[env] = (int(cluster_id), namespace)
         if not env_map:
             return RedirectResponse("/connect?error=map+at+least+one+environment", status_code=303)
-        # Resolve the App installation now so it's recorded on the app; harmless
-        # 0 under the gh-CLI backend. A transient lookup failure shouldn't block.
-        try:
-            installation_id = request.app.state.clients.github.installation_id_for(repo)
-        except Exception as exc:
-            log.warning("could not resolve installation for %s: %s", repo, exc)
-            installation_id = 0
-        app_obj = service.connect_app(
-            session,
-            name=name,
-            repo_full_name=repo,
-            workload_class=field("workload_class"),
-            env_map=env_map,
-            installation_id=installation_id,
-        )
+        if contract:
+            try:
+                app_obj = service.connect_image_app(
+                    session, name=name, contract=contract,
+                    workload_class=field("workload_class"), env_map=env_map,
+                )
+            except ValueError as exc:
+                return RedirectResponse(f"/connect?error={quote(str(exc)[:300])}", status_code=303)
+        else:
+            # Resolve the App installation now so it's recorded on the app; harmless
+            # 0 under the gh-CLI backend. A transient lookup failure shouldn't block.
+            try:
+                installation_id = request.app.state.clients.github.installation_id_for(repo)
+            except Exception as exc:
+                log.warning("could not resolve installation for %s: %s", repo, exc)
+                installation_id = 0
+            app_obj = service.connect_app(
+                session,
+                name=name,
+                repo_full_name=repo,
+                workload_class=field("workload_class"),
+                env_map=env_map,
+                installation_id=installation_id,
+            )
         service.start_provision(
             request.app.state.session_factory,
             app_obj.id,
@@ -405,9 +419,31 @@ def create_app(
         )
         return RedirectResponse("/", status_code=303)
 
+    @app.post("/apps/{app_id}/contract")
+    async def set_contract_route(app_id: int, request: Request, session: Session = Depends(get_session)):
+        form = await request.form()
+        text = form.get("contract")
+        try:
+            service.set_contract(session, app_id, text.strip() if isinstance(text, str) else "")
+        except ValueError as exc:
+            return RedirectResponse(f"/apps/{app_id}?error={quote(str(exc)[:300])}", status_code=303)
+        service.start_provision(
+            request.app.state.session_factory, app_id,
+            clients=request.app.state.clients, config=request.app.state.config,
+        )
+        return RedirectResponse(f"/apps/{app_id}?notice={quote('new contract stored: provisioning applies it')}",
+                                status_code=303)
+
     @app.post("/apps/{app_id}/redeploy")
     def redeploy(app_id: int, request: Request, session: Session = Depends(get_session)):
         view = service.app_status(session, app_id)
+        if not view.app.has_repo:
+            # No CI to dispatch: a provision renders and applies the contract (#198).
+            service.start_provision(
+                request.app.state.session_factory, app_id,
+                clients=request.app.state.clients, config=request.app.state.config,
+            )
+            return RedirectResponse(f"/apps/{app_id}", status_code=303)
         try:
             service.redeploy_app(session, app_id, request.app.state.clients.github)
         except Exception as exc:
@@ -510,8 +546,11 @@ def create_app(
 
     class ConnectIn(BaseModel):
         name: str = Field(min_length=1, max_length=63, pattern=DNS1123_LABEL.pattern)
-        repo_full_name: str = Field(pattern=r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
-        workload_class: str
+        # One of the two: a repository Gojira connects (the setup-PR-and-CI
+        # path), or a contract Gojira deploys itself (issue #198).
+        repo_full_name: str = Field(default="", pattern=r"^$|^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
+        contract: str = Field(default="", max_length=65536)
+        workload_class: str = ""
         environments: list[EnvIn] = Field(min_length=1)
         auto_merge_setup_pr: bool = False
         # The caller's statement that the repo's owner handed its deploy files
@@ -520,6 +559,16 @@ def create_app(
         # flag arriving for a repo somebody else had.
         handed_over: bool = False
         seed: SeedIn | None = None
+
+        @model_validator(mode="after")
+        def _a_repo_or_a_contract(self):
+            if bool(self.repo_full_name) == bool(self.contract.strip()):
+                raise ValueError("name a repo_full_name or give a contract, not both and not neither")
+            if self.contract.strip() and (self.auto_merge_setup_pr or self.handed_over or self.seed is not None):
+                raise ValueError("a contract has no setup PR: auto_merge_setup_pr, handed_over and seed do not apply")
+            if self.repo_full_name and not self.workload_class:
+                raise ValueError("workload_class is required with a repository")
+            return self
 
         @model_validator(mode="after")
         def _a_seed_is_reviewed(self):
@@ -548,6 +597,8 @@ def create_app(
             # '..', or a leading '-' (which some tools parse as a flag) —
             # reject those specifically rather than narrowing the charset
             # itself.
+            if not v:
+                return v
             owner, repo = v.split("/", 1)
             for segment in (owner, repo):
                 if segment in (".", "..") or segment.startswith("-"):
@@ -558,14 +609,23 @@ def create_app(
     def api_connect(body: ConnectIn, request: Request, session: Session = Depends(get_session)):
         if err := auth.api_token_error(request, request.app.state.config.auth):
             return err
-        if body.workload_class not in WORKLOAD_CLASSES:
+        from_contract = bool(body.contract.strip())
+        if body.workload_class and body.workload_class not in WORKLOAD_CLASSES:
             return JSONResponse(
                 {"error": f"unknown workload class {body.workload_class!r}"}, status_code=422
             )
-        if service.app_by_repo(session, body.repo_full_name):
-            return JSONResponse({"error": "repo already connected"}, status_code=409)
-        if not service.repo_can_be_deployed(request.app.state.clients.github, body.repo_full_name):
-            return JSONResponse({"error": f"repo {service.NOT_DEPLOYABLE}"}, status_code=422)
+        if from_contract:
+            try:
+                service.validate_contract(body.contract)
+            except ValueError as exc:
+                return JSONResponse({"error": str(exc)}, status_code=422)
+            if not body.workload_class and not read_app_class(body.contract):
+                return JSONResponse({"error": "the contract names no class: and none was given"}, status_code=422)
+        else:
+            if service.app_by_repo(session, body.repo_full_name):
+                return JSONResponse({"error": "repo already connected"}, status_code=409)
+            if not service.repo_can_be_deployed(request.app.state.clients.github, body.repo_full_name):
+                return JSONResponse({"error": f"repo {service.NOT_DEPLOYABLE}"}, status_code=422)
         env_map: dict[str, tuple[int, str]] = {}
         defaults = request.app.state.config.defaults.environment_clusters
         for env in body.environments:
@@ -583,26 +643,34 @@ def create_app(
                 )
             env_map[env.name] = (cluster.id, env.namespace or body.name)
         try:
-            installation_id = request.app.state.clients.github.installation_id_for(
-                body.repo_full_name
-            )
-        except Exception as exc:
-            log.warning("could not resolve installation for %s: %s", body.repo_full_name, exc)
-            installation_id = 0
-        try:
-            app_obj = service.connect_app(
-                session,
-                name=body.name,
-                repo_full_name=body.repo_full_name,
-                workload_class=body.workload_class,
-                env_map=env_map,
-                installation_id=installation_id,
-            )
-            app_obj.auto_merge_setup_pr = body.auto_merge_setup_pr
-            app_obj.handed_over = body.handed_over
-            if body.seed is not None:
-                app_obj.setup_seed_json = json.dumps(body.seed.model_dump(), sort_keys=True)
-            session.commit()
+            if from_contract:
+                app_obj = service.connect_image_app(
+                    session, name=body.name, contract=body.contract,
+                    workload_class=body.workload_class, env_map=env_map,
+                )
+            else:
+                try:
+                    installation_id = request.app.state.clients.github.installation_id_for(
+                        body.repo_full_name
+                    )
+                except Exception as exc:
+                    log.warning("could not resolve installation for %s: %s", body.repo_full_name, exc)
+                    installation_id = 0
+                app_obj = service.connect_app(
+                    session,
+                    name=body.name,
+                    repo_full_name=body.repo_full_name,
+                    workload_class=body.workload_class,
+                    env_map=env_map,
+                    installation_id=installation_id,
+                )
+                app_obj.auto_merge_setup_pr = body.auto_merge_setup_pr
+                app_obj.handed_over = body.handed_over
+                if body.seed is not None:
+                    app_obj.setup_seed_json = json.dumps(body.seed.model_dump(), sort_keys=True)
+                session.commit()
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=422)
         except IntegrityError:
             session.rollback()
             return JSONResponse({"error": "repo already connected"}, status_code=409)
@@ -723,6 +791,27 @@ def create_app(
             return JSONResponse({"error": f"cluster unreachable with access {body.access!r}: {exc}"}, status_code=409)
         return JSONResponse({"name": cluster.name, "access": cluster.access})
 
+    class ContractIn(BaseModel):
+        contract: str = Field(min_length=1, max_length=65536)
+
+    @app.put("/api/v1/apps/{app_id}/contract")
+    def api_set_contract(app_id: int, body: ContractIn, request: Request, session: Session = Depends(get_session)):
+        """A new contract for an app deployed from one (issue #198): stored,
+        then provisioned, which renders and applies it."""
+        if err := auth.api_token_error(request, request.app.state.config.auth):
+            return err
+        if session.get(models.App, app_id) is None:
+            return JSONResponse({"error": "not found"}, status_code=404)
+        try:
+            service.set_contract(session, app_id, body.contract)
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=422)
+        service.start_provision(
+            request.app.state.session_factory, app_id,
+            clients=request.app.state.clients, config=request.app.state.config,
+        )
+        return JSONResponse({"id": app_id, "status": "provisioning"}, status_code=202)
+
     @app.get("/api/v1/apps/{app_id}")
     def api_app_status(app_id: int, request: Request, session: Session = Depends(get_session)):
         if err := auth.api_token_error(request, request.app.state.config.auth):
@@ -734,6 +823,10 @@ def create_app(
             {
                 "id": app_obj.id,
                 "name": app_obj.name,
+                "repo_full_name": app_obj.repo_full_name,
+                # The stored contract of an app deployed without a repository
+                # (issue #198); None for an app whose gojira.yaml is in git.
+                "contract": None if app_obj.has_repo else app_obj.contract,
                 "status": app_obj.status,
                 "setup_pr_url": app_obj.setup_pr_url,
                 "auto_merge_setup_pr": app_obj.auto_merge_setup_pr,

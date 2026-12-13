@@ -333,6 +333,21 @@ sets storage limits itself. The capture PR records them too.
   Gojira's own must read the `releases:` registry (a public one needs nothing;
   a private Artifact Registry: `roles/artifactregistry.reader`; in Gojira's
   own project it already has it).
+- **No repository at all** (issue #198): paste the contract on the Connect
+  page, or `POST /api/v1/apps` with `contract` in place of `repo_full_name`,
+  and Gojira deploys it itself. It must name `image:`. The contract is stored
+  on the app and shown on its page; Gojira renders it, copies the image into
+  your registry by digest, applies the result and waits for the roll. No
+  deploy repository, no setup PR, no Actions run, no CI identity. The page's
+  picker and `POST /api/v1/apps/{id}/image` work as above, with the pin
+  landing in the stored contract; **Apply a new contract** on the page (or
+  `PUT /api/v1/apps/{id}/contract`) stores new words and provisions again.
+  The receipts are the page's events (`app.deployed`, `app.upgraded`). What
+  such an app does not have: Redeploy (Provision again is its twin), a
+  rollback to a commit, a revert pull request, a release tag, and drift
+  capture (a later increment gives it a Converge press). Everything the
+  contract knows applies: `identity:`, `cluster_roles`, `namespace_labels`,
+  `secrets_from`, `data_mount`, `overrides`.
 - **Files beside the image** (`bundle_image: <registry>/<path>:<tag>`): an
   OCI image mounted read-only at `/bundle` as an image volume, so a change
   to those files is a publish and a restart, not a build. Needs Kubernetes

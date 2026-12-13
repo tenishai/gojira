@@ -67,9 +67,48 @@ def init_db(engine) -> None:
         with engine.begin() as conn:
             conn.execute(text("ALTER TABLE apps ADD COLUMN setup_seed_json TEXT"))
         log.info("migrated apps table: added setup_seed_json")
+    if "contract" not in cols:
+        with engine.begin() as conn:
+            conn.execute(text("ALTER TABLE apps ADD COLUMN contract TEXT"))
+        log.info("migrated apps table: added contract")
+    if not _nullable(insp, "apps", "repo_full_name"):
+        _relax_repo_full_name(engine)
+        log.info("migrated apps table: repo_full_name is nullable")
     cluster_cols = {c["name"] for c in insp.get_columns("clusters")}
     if "access" not in cluster_cols:
         with engine.begin() as conn:
             conn.execute(text("ALTER TABLE clusters ADD COLUMN access VARCHAR(16) NOT NULL DEFAULT 'dns'"))
         log.info("migrated clusters table: added access")
     log.info("database initialized")
+
+
+def _nullable(insp, table: str, column: str) -> bool:
+    return next(c["nullable"] for c in insp.get_columns(table) if c["name"] == column)
+
+
+def _relax_repo_full_name(engine) -> None:
+    """An app deployed from a contract has no repository (issue #198), so the
+    column that was NOT NULL since the first schema becomes nullable; the
+    unique constraint on it stays (NULLs are distinct). Postgres alters the
+    column in place. SQLite cannot, so the table is rebuilt from the model:
+    rename, create, copy every column both have, drop. The rename must not
+    rewrite the other tables' foreign keys (legacy_alter_table), and the
+    PRAGMAs take effect only outside a transaction."""
+    apps = Base.metadata.tables["apps"]
+    if engine.dialect.name != "sqlite":
+        with engine.begin() as conn:
+            conn.execute(text("ALTER TABLE apps ALTER COLUMN repo_full_name DROP NOT NULL"))
+        return
+    with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
+        conn.exec_driver_sql("PRAGMA foreign_keys=OFF")
+        conn.exec_driver_sql("PRAGMA legacy_alter_table=ON")
+        try:
+            old_cols = [c["name"] for c in inspect(conn).get_columns("apps")]
+            conn.exec_driver_sql("ALTER TABLE apps RENAME TO apps_old")
+            apps.create(conn)
+            cols = ", ".join(c for c in old_cols if c in apps.c)
+            conn.exec_driver_sql(f"INSERT INTO apps ({cols}) SELECT {cols} FROM apps_old")
+            conn.exec_driver_sql("DROP TABLE apps_old")
+        finally:
+            conn.exec_driver_sql("PRAGMA legacy_alter_table=OFF")
+            conn.exec_driver_sql("PRAGMA foreign_keys=ON")

@@ -79,7 +79,9 @@ class App(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     name: Mapped[str] = mapped_column(String(63))
-    repo_full_name: Mapped[str] = mapped_column(String(255))  # owner/repo
+    # owner/repo; NULL for an app deployed from a stored contract (issue #198).
+    # Typed str for the many repo-path callers, which run only when has_repo.
+    repo_full_name: Mapped[str] = mapped_column(String(255), nullable=True)
     installation_id: Mapped[int]                              # GitHub App installation
     workload_class: Mapped[str] = mapped_column(String(16))
     status: Mapped[AppStatus] = mapped_column(String(16), default=AppStatus.PENDING)
@@ -104,6 +106,11 @@ class App(Base):
     # because every provision run renders from a fresh clone; read only while
     # the repo has no contract and no `k8s/` of its own. NULL: none.
     setup_seed_json: Mapped[str | None] = mapped_column(Text)
+    # An app deployed from a contract alone (issue #198): the gojira.yaml text,
+    # the record of what runs. Such an app has no repository
+    # (`repo_full_name` is ""), no setup PR and no Actions run: Gojira renders
+    # this, copies the image it names and applies the result itself.
+    contract: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(default=utcnow, server_default=func.now())
 
     environments: Mapped[list["Environment"]] = relationship(
@@ -113,6 +120,12 @@ class App(Base):
         back_populates="app", order_by="ProvisionStep.id"
     )
     events: Mapped[list["Event"]] = relationship(back_populates="app")
+
+    @property
+    def has_repo(self) -> bool:
+        """Deployed from a repository (the setup-PR-and-CI path) rather than
+        from a stored contract (issue #198)."""
+        return bool(self.repo_full_name)
 
 
 class Environment(Base):

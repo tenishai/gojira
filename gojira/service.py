@@ -23,7 +23,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from gojira import drift_scan
 from gojira.config import Config
-from gojira.generator import read_app_needs
+from gojira.generator import contract_fingerprint, read_app_class, read_app_needs
 from gojira.gcp import GcloudClient, GCPClient, version_key
 from gojira.github import CI_WORKFLOW, GhCLI, GitHubAppClient, GitHubClient, GitHubError
 from gojira.installations import DbInstallationResolver
@@ -40,8 +40,12 @@ from gojira.models import (
     SizingRecommendation,
     UsageProfileRow,
 )
+from gojira.opinions import WORKLOAD_CLASSES
 from gojira.provisioner import ProvisionContext, distinct_projects, provision_app
-from gojira.steps import DEPLOY_ROLES, PROMOTE_READER_ROLE, GenerateArtifacts, Names, promotion_plan
+from gojira.steps import (
+    DEPLOY_ROLES, PROMOTE_READER_ROLE, GenerateArtifacts, Names, pin_and_apply,
+    promotion_plan, split_image_ref,
+)
 
 log = logging.getLogger(__name__)
 
@@ -207,6 +211,69 @@ def connect_app(
     return app
 
 
+def validate_contract(text: str) -> dict:
+    """The needs a contract declares, or a ValueError naming what is wrong.
+    An app without a repository is deployed from a published image, so the
+    contract must name one (issue #198)."""
+    if not text.strip():
+        raise ValueError("the contract is empty")
+    needs = read_app_needs(text)
+    if not needs.get("published_image"):
+        raise ValueError("the contract names no image: an app without a repository is deployed from "
+                         "a published image (`image: <registry>/<path>:<tag>`)")
+    klass = read_app_class(text)
+    if klass and klass not in WORKLOAD_CLASSES:
+        raise ValueError(f"unknown workload class {klass!r} in the contract")
+    return needs
+
+
+def connect_image_app(
+    session: Session,
+    *,
+    name: str,
+    contract: str,
+    workload_class: str,
+    env_map: dict[str, tuple[int, str]],
+) -> App:
+    """An app with no repository (issue #198): the contract is stored on the
+    App and Gojira deploys it itself. The contract's own `class:` wins over
+    the caller's word, as it does for a repository's gojira.yaml."""
+    if not env_map:
+        raise ValueError("connect_image_app needs at least one environment")
+    validate_contract(contract)
+    klass = read_app_class(contract) or workload_class
+    if klass not in WORKLOAD_CLASSES:
+        raise ValueError(f"unknown workload class {klass!r}")
+    app = App(name=name, repo_full_name=None, installation_id=0, workload_class=klass, contract=contract)
+    session.add(app)
+    session.commit()
+    for env_name, (cluster_id, namespace) in env_map.items():
+        session.add(Environment(app_id=app.id, name=env_name, cluster_id=cluster_id, namespace=namespace))
+    session.commit()
+    log.info("connected app %s from a contract across %s", name, list(env_map))
+    return app
+
+
+def set_contract(session: Session, app_id: int, contract: str) -> App:
+    """A new contract for an app deployed from one: stored, then the next
+    provision renders and applies it. Refused for an app with a repository,
+    whose gojira.yaml is the contract."""
+    app = session.get(App, app_id)
+    if app is None:
+        raise ValueError(f"no such app: {app_id}")
+    if app.has_repo:
+        raise ValueError(f"{app.name} is deployed from {app.repo_full_name}: its gojira.yaml there is the contract")
+    validate_contract(contract)
+    app.contract = contract
+    klass = read_app_class(contract)
+    if klass:
+        app.workload_class = klass
+    session.add(Event(app_id=app.id, type="app.contract_changed",
+                      payload_json=json.dumps({"contract_fingerprint": contract_fingerprint(contract)})))
+    session.commit()
+    return app
+
+
 def run_provision(
     session: Session, app: App, clients: ProvisionClients, config: Config | None = None
 ) -> None:
@@ -254,6 +321,11 @@ def _scan_app(session: Session, app: App, clients: ProvisionClients) -> None:
     """Scan every environment of one app. Per-env failures are logged, not fatal
     — one unreachable repo or cluster can't halt the rest. Each env gets a fresh
     working tree, removed when done."""
+    if not app.has_repo:
+        # Gojira is the source of truth for an app deployed from a contract:
+        # a Converge press is its drift answer (issue #198, increment 3).
+        log.debug("drift scan skipped for %s: no repository", app.name)
+        return
     for env in app.environments:
         workdir = Path(tempfile.mkdtemp(prefix=f"gojira-drift-{app.name}-{env.name}-"))
         try:
@@ -519,7 +591,9 @@ def delete_app(
             images_skipped = "namespaces kept, images left for running pods"
         for scope in distinct_projects(app.environments):
             names = Names.for_project(app, scope.project, scope.ar_repo)
-            for role in DEPLOY_ROLES:
+            # An app without a repository never had a CI identity (issue #198):
+            # only its copied images are in the registry to remove.
+            for role in (DEPLOY_ROLES if app.has_repo else ()):
                 try:
                     if gcp.remove_project_binding(scope.project, names.gsa_member, role):
                         bindings_removed += 1
@@ -530,7 +604,7 @@ def delete_app(
                     )
                     failures.append(str(exc))
             try:
-                if gcp.delete_service_account(scope.project, names.gsa_email):
+                if app.has_repo and gcp.delete_service_account(scope.project, names.gsa_email):
                     gsa_deleted = True
             except Exception as exc:
                 log.warning(
@@ -685,6 +759,8 @@ def deploy_history(
     app = session.get(App, app_id)
     if app is None:
         raise ValueError(f"no such app: {app_id}")
+    if not app.has_repo:
+        return []  # its history is the receipts on the page (app.deployed, app.upgraded)
     branch = github.default_branch(app.repo_full_name)
     return github.deploy_history(app.repo_full_name, CI_WORKFLOW, branch, limit=limit)
 
@@ -719,6 +795,7 @@ def rollback_app(
     app = session.get(App, app_id)
     if app is None:
         raise ValueError(f"no such app: {app_id}")
+    _needs_repo(app, "rollback to a commit", "its image picker rolls back to a previous image")
     if app.status != AppStatus.ACTIVE:
         raise ValueError(f"app is {app.status}, not active — nothing to roll back")
     if not _FULL_SHA.fullmatch(sha):
@@ -811,6 +888,14 @@ def _rewrite_image_line(contract: str, image: str, note: str = "") -> str:
     return contract[: m.start()] + f"{m.group(1)}{image}{rest}" + contract[m.end():]
 
 
+def _contract_text(app: App, github: GitHubClient) -> str:
+    """The app's contract: its stored text for an app without a repository,
+    else gojira.yaml at the repository's default branch."""
+    if not app.has_repo:
+        return app.contract or ""
+    return github.read_file(app.repo_full_name, "gojira.yaml") or ""
+
+
 @dataclass
 class UpgradePlan:
     """What a press was checked to mean, before anything is copied: the app,
@@ -842,7 +927,7 @@ def upgrade_plan(
         raise ValueError(f"app is {app.status}, not active — nothing to upgrade")
     repo, tag, digest = parse_image_ref(image)
     image = f"{repo}:{tag}@{digest}" if tag else f"{repo}@{digest}"
-    contract = clients.github.read_file(app.repo_full_name, "gojira.yaml") or ""
+    contract = _contract_text(app, clients.github)
     needs = read_app_needs(contract) if contract.strip() else {}
     current = needs.get("published_image", "")
     if not current:
@@ -927,12 +1012,20 @@ def upgrade_image(
     with tempfile.TemporaryDirectory() as tmp:
         workdir = Path(tmp) / "repo"
         gh = clients.github
-        gh.clone(app.repo_full_name, workdir)
+        note = f"{tag}, set on Gojira by {actor or 'the API'} ({datetime.now(UTC).date()})"
+        if not app.has_repo:
+            # The stored contract is the record (issue #198): the new line
+            # lands there, and the render below reads it back from the
+            # working tree exactly as it reads a repository's.
+            app.contract = _rewrite_image_line(app.contract or "", image, note=note)
+            session.commit()
+            workdir.mkdir(parents=True)
+            (workdir / "gojira.yaml").write_text(app.contract)
+        else:
+            gh.clone(app.repo_full_name, workdir)
         contract_path = workdir / "gojira.yaml"
-        contract_path.write_text(_rewrite_image_line(
-            contract_path.read_text(), image,
-            note=f"{tag}, set on Gojira by {actor or 'the API'} ({datetime.now(UTC).date()})",
-        ))
+        if app.has_repo:
+            contract_path.write_text(_rewrite_image_line(contract_path.read_text(), image, note=note))
         # The provisioner's own render, so the overlays and the workflow's
         # contract stamp follow the new line exactly as a setup PR would
         # carry them; nothing here is a second generator.
@@ -942,13 +1035,14 @@ def upgrade_image(
             workdir=workdir, environments=list(app.environments),
         )
         GenerateArtifacts().apply(ctx)
-        branch = gh.default_branch(app.repo_full_name)
+        committed = False
+        branch = gh.default_branch(app.repo_full_name) if app.has_repo else ""
         # The skip marker: GitHub honours it anywhere in a commit message and
         # runs no workflow for the push, so the repo's own CI never deploys
         # this pin a second time. (It is also why a commit message that merely
         # quotes the marker gets no CI run, as this change's own first commit
         # found out.)
-        committed = gh.commit_all(
+        committed = app.has_repo and gh.commit_all(
             workdir,
             f"Upgrade {app.name} to {tag} [skip ci]\n\nPressed by {actor or 'the API'} on Gojira, which "
             "copied the image into the install's registry and applied it: nothing to build, and "
@@ -979,25 +1073,17 @@ def upgrade_image(
                 log.info("upgrade of %s to %s needs a review: %s", app.name, tag, url)
                 return (f"{app.repo_full_name}'s rules refused Gojira's push, so the pin is a pull request: "
                         f"{url}. Merge it and its workflow deploys {tag}; the cluster is unchanged until then")
-        overlay = workdir / "k8s" / "overlays" / env.name
-        kust_path = overlay / "kustomization.yaml"
-        kust = yaml.safe_load(kust_path.read_text()) or {}
-        kust["images"] = [{"name": "gojira-app", "newName": target_repo, "newTag": tag, "digest": digest}]
-        kust_path.write_text(yaml.safe_dump(kust, sort_keys=False))
-        docs = render(overlay)
-        if not docs:
-            raise ValueError(f"k8s/overlays/{env.name} renders no objects — refusing an empty apply")
-        kubectl = clients.kubectl_for(env.cluster)
-        kubectl.apply(yaml.safe_dump_all(docs, sort_keys=False))
-        if app.workload_class != "cron":
-            failure = kubectl.rollout_status(env.namespace, app.name, ROLLOUT_TIMEOUT_SECONDS)
-            if failure:
+        failure = pin_and_apply(workdir, env, target_repo, tag, digest, clients.kubectl_for(env.cluster),
+                                app, render=render, timeout_seconds=ROLLOUT_TIMEOUT_SECONDS)
+        if failure:
+            if True:
                 session.add(Event(app_id=app.id, type="app.upgrade_failed", payload_json=json.dumps({
                     "environment": env.name, "from": current, "to": image, "actor": actor, "error": failure,
                 })))
                 session.commit()
+                where = f"{app.repo_full_name} carries the pin" if app.has_repo else "the contract carries the pin"
                 raise RuntimeError(
-                    f"{tag} is applied and {app.repo_full_name} carries the pin, but the rollout did not "
+                    f"{tag} is applied and {where}, but the rollout did not "
                     f"finish: {failure}. The previous image is one press away: {current}"
                 )
 
@@ -1008,7 +1094,10 @@ def upgrade_image(
     })))
     session.commit()
     log.info("upgrade applied for %s (%s -> %s) by %s", app.name, env.name, tag, actor or "?")
-    pin = f"{app.repo_full_name} carries the pin" if committed else f"{app.repo_full_name} already named it"
+    if not app.has_repo:
+        pin = "the contract on Gojira carries the pin"
+    else:
+        pin = f"{app.repo_full_name} carries the pin" if committed else f"{app.repo_full_name} already named it"
     return f"{env.name} now runs {tag} ({digest[:19]}…); {pin}"
 
 
@@ -1028,6 +1117,7 @@ def open_revert_pr(
     app = session.get(App, app_id)
     if app is None:
         raise ValueError(f"no such app: {app_id}")
+    _needs_repo(app, "revert pull request", "the contract on Gojira is the record")
     if app.status != AppStatus.ACTIVE:
         raise ValueError(f"app is {app.status}, not active")
     if not _FULL_SHA.fullmatch(sha):
@@ -1075,6 +1165,14 @@ def open_revert_pr(
     return f"revert PR opened: {url}"
 
 
+def _needs_repo(app: App, verb: str, instead: str) -> None:
+    """The git-side levers (CI dispatch, a revert PR, a release tag, a rollback
+    to a commit) belong to an app with a repository; an app deployed from a
+    contract has its image picker and Provision again (issue #198)."""
+    if not app.has_repo:
+        raise ValueError(f"{app.name} is deployed from a contract, not a repository: no {verb} here; {instead}")
+
+
 def redeploy_app(session: Session, app_id: int, github: GitHubClient) -> str:
     """Re-run the app's CI deploy from the current default branch — no commit
     required. The resurrection path for a namespace whose workloads are gone
@@ -1084,6 +1182,7 @@ def redeploy_app(session: Session, app_id: int, github: GitHubClient) -> str:
     app = session.get(App, app_id)
     if app is None:
         raise ValueError("no such app")
+    _needs_repo(app, "redeploy", "Provision again applies its contract")
     branch = github.default_branch(app.repo_full_name)
     github.dispatch_workflow(app.repo_full_name, CI_WORKFLOW, branch)
     session.add(Event(app_id=app.id, type="app.redeployed"))
@@ -1159,9 +1258,13 @@ def app_status(session: Session, app_id: int) -> AppStatusView:
             select(Event).where(Event.app_id == app_id).order_by(Event.id.desc())
         )
     )[:20]
+    # app.deployed is the deploy step's receipt for an app without a
+    # repository (issue #198): the same shape as an upgrade, `to` = the image.
     upgrades = [
         {**json.loads(e.payload_json or "{}"), "at": str(e.created_at)}
-        for e in events if e.type == "app.upgraded"
+        if e.type == "app.upgraded" else
+        {**(d := json.loads(e.payload_json or "{}")), "to": d.get("image", ""), "at": str(e.created_at)}
+        for e in events if e.type in ("app.upgraded", "app.deployed")
     ]
     in_flight = upgrade_in_flight(events)
     settled = next(
@@ -1232,15 +1335,8 @@ class ReleasesView:
     error: str = ""               # the releases could not be listed, and why
 
 
-_REF = re.compile(r"^(?P<repo>[^@:]+(?::\d+/[^@:]+)?)(?::(?P<tag>[^@]+))?(?:@(?P<digest>sha256:[0-9a-f]{64}))?$")
-
-
-def split_image_ref(ref: str) -> tuple[str, str, str]:
-    """`(repository, tag, digest)` of any image reference, each "" when absent."""
-    m = _REF.match(ref.strip())
-    if m is None:
-        return ref.strip(), "", ""
-    return m.group("repo"), m.group("tag") or "", m.group("digest") or ""
+# split_image_ref lives in gojira.steps (the deploy step needs it too) and is
+# re-exported here for selfupgrade and the web.
 
 
 def _ago(ts: str, now: datetime | None = None) -> str:
@@ -1311,7 +1407,7 @@ def releases_view(session: Session, app_id: int, clients: ProvisionClients) -> R
     for env in app.environments:
         view.running.append(_running(app, env, clients.kubectl_for(env.cluster), upgrades))
     try:
-        contract = clients.github.read_file(app.repo_full_name, "gojira.yaml") or ""
+        contract = _contract_text(app, clients.github)
         needs = read_app_needs(contract) if contract.strip() else {}
     except Exception as exc:
         view.error = f"could not read gojira.yaml from {app.repo_full_name}: {str(exc)[:200]}"
