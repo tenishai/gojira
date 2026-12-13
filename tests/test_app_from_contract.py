@@ -398,6 +398,7 @@ def test_an_old_deadline_with_every_replica_serving_is_not_a_failed_deploy(sessi
         s.refresh(app)
         assert app.status == outcome
 
+
 def test_a_contract_app_with_an_identity_runs_as_it(session_factory, clients, monkeypatch):
     """A repository's CI annotates the pod's ServiceAccount with its Google
     account at deploy time; a contract app has no CI. Without the annotation in
