@@ -6,6 +6,8 @@ All notable changes to Gojira are documented here. The format loosely follows
 
 ## [Unreleased]
 
+## [v1.8.1] - 2026-12-13
+
 ### Added
 
 - **An app without a repository carries its own k8s/base files** (issue
