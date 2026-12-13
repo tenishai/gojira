@@ -33,6 +33,11 @@
       <textarea name="contract" rows="{{ (v.app.contract or '').count('\n') + 2 }}" class="mono" spellcheck="false">{{ v.app.contract or '' }}</textarea>
       <button type="submit">Apply a new contract</button>
     </form>
+    {% if v.app.base_files %}
+    <p class="muted">Beside the render, its k8s/base keeps:
+      {% for name in v.app.base_files | sort %}<span class="mono">{{ name }}</span>{% if not loop.last %}, {% endif %}{% endfor %}
+      (changed with the contract through <span class="mono">PUT /api/v1/apps/{{ v.app.id }}/contract</span>).</p>
+    {% endif %}
   </div>
   {% endif %}
 

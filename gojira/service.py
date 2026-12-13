@@ -23,7 +23,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from gojira import drift_scan
 from gojira.config import Config
-from gojira.generator import contract_fingerprint, read_app_class, read_app_needs
+from gojira.generator import check_base_files, contract_fingerprint, read_app_class, read_app_needs
 from gojira.gcp import GcloudClient, GCPClient, version_key
 from gojira.github import CI_WORKFLOW, GhCLI, GitHubAppClient, GitHubClient, GitHubError
 from gojira.installations import DbInstallationResolver
@@ -234,17 +234,22 @@ def connect_image_app(
     contract: str,
     workload_class: str,
     env_map: dict[str, tuple[int, str]],
+    base_files: dict[str, str] | None = None,
 ) -> App:
     """An app with no repository (issue #198): the contract is stored on the
     App and Gojira deploys it itself. The contract's own `class:` wins over
-    the caller's word, as it does for a repository's gojira.yaml."""
+    the caller's word, as it does for a repository's gojira.yaml. `base_files`
+    are what a repository would keep in k8s/base beside the render."""
     if not env_map:
         raise ValueError("connect_image_app needs at least one environment")
     validate_contract(contract)
+    if base_files:
+        check_base_files(base_files)
     klass = read_app_class(contract) or workload_class
     if klass not in WORKLOAD_CLASSES:
         raise ValueError(f"unknown workload class {klass!r}")
-    app = App(name=name, repo_full_name=None, installation_id=0, workload_class=klass, contract=contract)
+    app = App(name=name, repo_full_name=None, installation_id=0, workload_class=klass, contract=contract,
+              base_files_json=json.dumps(base_files, sort_keys=True) if base_files else None)
     session.add(app)
     session.commit()
     for env_name, (cluster_id, namespace) in env_map.items():
@@ -254,16 +259,20 @@ def connect_image_app(
     return app
 
 
-def set_contract(session: Session, app_id: int, contract: str) -> App:
+def set_contract(session: Session, app_id: int, contract: str, base_files: dict[str, str] | None = None) -> App:
     """A new contract for an app deployed from one: stored, then the next
-    provision renders and applies it. Refused for an app with a repository,
-    whose gojira.yaml is the contract."""
+    provision renders and applies it. `base_files` given replaces the app's
+    k8s/base files ({} removes them); None keeps them. Refused for an app
+    with a repository, whose gojira.yaml is the contract."""
     app = session.get(App, app_id)
     if app is None:
         raise ValueError(f"no such app: {app_id}")
     if app.has_repo:
         raise ValueError(f"{app.name} is deployed from {app.repo_full_name}: its gojira.yaml there is the contract")
     validate_contract(contract)
+    if base_files is not None:
+        check_base_files(base_files)
+        app.base_files_json = json.dumps(base_files, sort_keys=True) if base_files else None
     app.contract = contract
     klass = read_app_class(contract)
     if klass:

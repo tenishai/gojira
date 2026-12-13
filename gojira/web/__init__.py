@@ -22,7 +22,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from gojira import __version__, models, selfupgrade, service, webhooks
 from gojira.web import metrics, tracing
 from gojira.config import Config, load_config
-from gojira.generator import check_seed_files, read_app_class, seed_needs
+from gojira.generator import check_base_files, check_seed_files, read_app_class, seed_needs
 from gojira.opinions import WORKLOAD_CLASSES
 from gojira.service import ProvisionClients
 from gojira.web.auth import identity_from
@@ -550,6 +550,9 @@ def create_app(
         # path), or a contract Gojira deploys itself (issue #198).
         repo_full_name: str = Field(default="", pattern=r"^$|^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
         contract: str = Field(default="", max_length=65536)
+        # With a contract: what a repository would keep in k8s/base beside the
+        # render (a PVC, a ServiceAccount, an ExternalSecret), {name: text}.
+        base_files: dict[str, str] = Field(default_factory=dict)
         workload_class: str = ""
         environments: list[EnvIn] = Field(min_length=1)
         auto_merge_setup_pr: bool = False
@@ -566,6 +569,8 @@ def create_app(
                 raise ValueError("name a repo_full_name or give a contract, not both and not neither")
             if self.contract.strip() and (self.auto_merge_setup_pr or self.handed_over or self.seed is not None):
                 raise ValueError("a contract has no setup PR: auto_merge_setup_pr, handed_over and seed do not apply")
+            if self.base_files and not self.contract.strip():
+                raise ValueError("base_files go with a contract; a repository keeps them in its k8s/base")
             if self.repo_full_name and not self.workload_class:
                 raise ValueError("workload_class is required with a repository")
             return self
@@ -617,6 +622,8 @@ def create_app(
         if from_contract:
             try:
                 service.validate_contract(body.contract)
+                if body.base_files:
+                    check_base_files(body.base_files)
             except ValueError as exc:
                 return JSONResponse({"error": str(exc)}, status_code=422)
             if not body.workload_class and not read_app_class(body.contract):
@@ -647,6 +654,7 @@ def create_app(
                 app_obj = service.connect_image_app(
                     session, name=body.name, contract=body.contract,
                     workload_class=body.workload_class, env_map=env_map,
+                    base_files=body.base_files or None,
                 )
             else:
                 try:
@@ -793,6 +801,8 @@ def create_app(
 
     class ContractIn(BaseModel):
         contract: str = Field(min_length=1, max_length=65536)
+        # None keeps the app's k8s/base files; {} removes them.
+        base_files: dict[str, str] | None = None
 
     @app.put("/api/v1/apps/{app_id}/contract")
     def api_set_contract(app_id: int, body: ContractIn, request: Request, session: Session = Depends(get_session)):
@@ -803,7 +813,7 @@ def create_app(
         if session.get(models.App, app_id) is None:
             return JSONResponse({"error": "not found"}, status_code=404)
         try:
-            service.set_contract(session, app_id, body.contract)
+            service.set_contract(session, app_id, body.contract, base_files=body.base_files)
         except ValueError as exc:
             return JSONResponse({"error": str(exc)}, status_code=422)
         service.start_provision(
@@ -827,6 +837,7 @@ def create_app(
                 # The stored contract of an app deployed without a repository
                 # (issue #198); None for an app whose gojira.yaml is in git.
                 "contract": None if app_obj.has_repo else app_obj.contract,
+                "base_files": None if app_obj.has_repo else app_obj.base_files,
                 "status": app_obj.status,
                 "setup_pr_url": app_obj.setup_pr_url,
                 "auto_merge_setup_pr": app_obj.auto_merge_setup_pr,

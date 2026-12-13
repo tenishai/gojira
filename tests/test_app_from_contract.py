@@ -294,3 +294,86 @@ def test_init_db_lets_repo_full_name_be_null_and_keeps_the_rows(tmp_path):
         s.add(App(name="b", repo_full_name=None, installation_id=0, workload_class="web", contract="x"))
         s.add(App(name="c", repo_full_name=None, installation_id=0, workload_class="web", contract="y"))
         s.commit()  # two NULLs under the unique constraint
+
+
+PVC = """apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: hello-data}
+spec: {accessModes: [ReadWriteOnce], resources: {requests: {storage: 1Gi}}}
+"""
+WORKER = """apiVersion: apps/v1
+kind: Deployment
+metadata: {name: hello-worker}
+spec:
+  selector: {matchLabels: {app.kubernetes.io/name: hello-worker}}
+  template:
+    metadata: {labels: {app.kubernetes.io/name: hello-worker}}
+    spec: {containers: [{name: app, image: gojira-app}]}
+"""
+
+
+def test_base_files_travel_with_the_contract_and_reach_the_apply(session_factory, clients, monkeypatch):
+    """What a repository keeps in k8s/base beside the render (cabal's PVC,
+    kobo's ServiceAccount and worker) travels with a contract app and is in
+    the kustomization the overlay builds, as a repository's would be."""
+    seen = {}
+
+    def render(overlay):
+        base = overlay.parent.parent / "base"
+        seen["resources"] = yaml.safe_load((base / "kustomization.yaml").read_text())["resources"]
+        seen["pvc"] = (base / "pvc.yaml").read_text()
+        return [{"kind": "Deployment"}]
+
+    monkeypatch.setattr(steps_mod, "kustomize_build", render)
+    cid = _cluster(session_factory)
+    with session_factory() as s:
+        app = service.connect_image_app(s, name="hello", contract=CONTRACT, workload_class="web",
+                                        env_map={"dev": (cid, "hello")},
+                                        base_files={"pvc.yaml": PVC, "worker.yaml": WORKER})
+        service.run_provision(s, app, clients, Config())
+        s.refresh(app)
+        assert app.status == AppStatus.ACTIVE
+    assert {"pvc.yaml", "worker.yaml", "deployment.yaml", "service.yaml"} <= set(seen["resources"])
+    assert seen["pvc"] == PVC
+
+
+@pytest.mark.parametrize("files, word", [
+    ({"role.yaml": "apiVersion: rbac.authorization.k8s.io/v1\nkind: ClusterRole\nmetadata: {name: x}\n"}, "cluster-scoped"),
+    ({"../x.yaml": PVC}, "not a plain"),
+    ({"kustomization.yaml": PVC}, "not a plain"),
+    ({"a.yaml": PVC, "b.yaml": PVC}, "both hold"),
+    ({"a.yaml": "kind: ConfigMap\n"}, "metadata.name"),
+])
+def test_base_files_that_cannot_deploy_are_refused(session_factory, files, word):
+    cid = _cluster(session_factory)
+    with session_factory() as s, pytest.raises(ValueError, match=word):
+        service.connect_image_app(s, name="x", contract=CONTRACT, workload_class="web",
+                                  env_map={"dev": (cid, "x")}, base_files=files)
+
+
+def test_a_new_contract_keeps_or_replaces_the_base_files(session_factory):
+    cid = _cluster(session_factory)
+    with session_factory() as s:
+        app = service.connect_image_app(s, name="hello", contract=CONTRACT, workload_class="web",
+                                        env_map={"dev": (cid, "hello")}, base_files={"pvc.yaml": PVC})
+        service.set_contract(s, app.id, CONTRACT)
+        assert set(s.get(App, app.id).base_files) == {"pvc.yaml"}
+        service.set_contract(s, app.id, CONTRACT, base_files={"worker.yaml": WORKER})
+        assert set(s.get(App, app.id).base_files) == {"worker.yaml"}
+        service.set_contract(s, app.id, CONTRACT, base_files={})
+        assert s.get(App, app.id).base_files == {}
+
+
+def test_the_api_carries_base_files_with_a_contract(session_factory, clients):
+    _cluster(session_factory)
+    client = TestClient(create_app(session_factory, clients=clients))
+    r = client.post("/api/v1/apps", json={"name": "hello", "contract": CONTRACT, "base_files": {"pvc.yaml": PVC},
+                                         "environments": [{"name": "dev", "cluster": "dev"}]})
+    assert r.status_code == 201, r.text
+    app_id = r.json()["id"]
+    assert _wait_active(client, app_id) == "active"
+    assert client.get(f"/api/v1/apps/{app_id}").json()["base_files"] == {"pvc.yaml": PVC}
+    r = client.post("/api/v1/apps", json={"name": "x", "repo_full_name": "acme/x", "workload_class": "web",
+                                         "base_files": {"pvc.yaml": PVC},
+                                         "environments": [{"name": "dev", "cluster": "dev"}]})
+    assert r.status_code == 422 and "go with a contract" in r.text

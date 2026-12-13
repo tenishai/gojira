@@ -1,7 +1,7 @@
 ---
 card: arch-card:gojira-observe-noto
 updated: 2026-12-13
-anchor: gojira/steps.py sha=3fd578d6d2ad00d76448d56edd79ba030f45a35d
+anchor: gojira/steps.py sha=0f04a9bc12fb0900c342bb5d7169667969f3f1ac
 anchor: gojira/web/metrics.py sha=77176d6ce0984db7bfb1f165a59f5299cd19b2a1
 ---
 # observe-noto — the cross-repo contract with sibling repo noto (named argus until 2026-10-12)
@@ -65,3 +65,5 @@ CHANGE 2026-12-08: the contract gains `releases:` beside `image:` (#182); the re
 CHANGE 2026-12-09: mypy runs in `make check` and CI (#190). Per-env steps read the checkout through `_workdir(ctx)` beside `_env(ctx)` (the observe step did `ctx.workdir / ...` on an Optional); `MergeSetupPr.apply` raises when no setup PR is recorded; `ProvisionContext.spec` is typed as the `GeneratorSpec` it holds. No behaviour change on a healthy run.
 
 CHANGE 2026-12-13: steps.py — re-anchored for issue #198 (contract-deployed apps); the observe step is unchanged and runs for them too, since `WriteContract` leaves gojira.yaml in the working tree.
+
+CHANGE 2026-12-13: steps.py — re-anchored for base files on contract apps; observe unchanged.

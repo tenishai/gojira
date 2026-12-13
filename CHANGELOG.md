@@ -6,6 +6,18 @@ All notable changes to Gojira are documented here. The format loosely follows
 
 ## [Unreleased]
 
+### Added
+
+- **An app without a repository carries its own k8s/base files** (issue
+  #198). What a repository keeps in `k8s/base` beside the render (a
+  PersistentVolumeClaim, a ServiceAccount with its annotation, an
+  ExternalSecret, a second Deployment) now travels with the contract:
+  `base_files: {name: text}` on `POST /api/v1/apps` and
+  `PUT /api/v1/apps/{id}/contract` (omitted keeps them, `{}` removes them).
+  They are listed in the rendered kustomization and kept like a repository's.
+  Namespaced objects only, as in a repository. The stack's apps keep their
+  PVCs there, so they can move off deploy repos.
+
 ### Fixed
 
 - **An install survives a dropped upload stream.** The first v1.8.0 install

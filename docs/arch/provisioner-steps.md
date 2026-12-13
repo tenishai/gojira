@@ -1,7 +1,7 @@
 ---
 card: arch-card:gojira-provisioner-steps
 updated: 2026-12-13
-anchor: gojira/steps.py sha=3fd578d6d2ad00d76448d56edd79ba030f45a35d
+anchor: gojira/steps.py sha=0f04a9bc12fb0900c342bb5d7169667969f3f1ac
 ---
 # provisioner-steps — the idempotent scoped step engine (Deploy loop)
 
@@ -81,3 +81,5 @@ gojira.yaml) → `GenerateArtifacts` → the identity/cluster-role/label steps �
 registry; `pin_and_apply`: overlay pinned, applied, roll waited; Event
 `app.deployed` per env, gated envs skipped). `pin_and_apply` is shared with
 `service.upgrade_image`. `Names.for_project` tolerates a missing repo owner.
+
+CHANGE 2026-12-13: steps.py — `WriteContract` also writes the app's `base_files` into k8s/base with a kustomization listing them; `GenerateArtifacts` keeps them (preserve_resources) exactly as it keeps a repository's app-authored base files.
