@@ -44,7 +44,7 @@ from gojira.opinions import WORKLOAD_CLASSES
 from gojira.provisioner import ProvisionContext, distinct_projects, provision_app
 from gojira.steps import (
     DEPLOY_ROLES, PROMOTE_READER_ROLE, GenerateArtifacts, Names, pin_and_apply,
-    promotion_plan, split_image_ref,
+    promotion_plan, run_identity_for, split_image_ref,
 )
 
 log = logging.getLogger(__name__)
@@ -1082,8 +1082,13 @@ def upgrade_image(
                 log.info("upgrade of %s to %s needs a review: %s", app.name, tag, url)
                 return (f"{app.repo_full_name}'s rules refused Gojira's push, so the pin is a pull request: "
                         f"{url}. Merge it and its workflow deploys {tag}; the cluster is unchanged until then")
+        # A contract app has no CI to put its identity on its ServiceAccount;
+        # the apply carries it (an app with a repo keeps CI's annotation, which
+        # the server-side apply below leaves alone).
         failure = pin_and_apply(workdir, env, target_repo, tag, digest, clients.kubectl_for(env.cluster),
-                                app, render=render, timeout_seconds=ROLLOUT_TIMEOUT_SECONDS)
+                                app, render=render, timeout_seconds=ROLLOUT_TIMEOUT_SECONDS,
+                                run_identity=(None if app.has_repo or ctx.spec is None
+                                              else run_identity_for(app, ctx.spec, env)))
         if failure:
             if True:
                 session.add(Event(app_id=app.id, type="app.upgrade_failed", payload_json=json.dumps({

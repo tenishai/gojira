@@ -377,3 +377,27 @@ def test_the_api_carries_base_files_with_a_contract(session_factory, clients):
                                          "base_files": {"pvc.yaml": PVC},
                                          "environments": [{"name": "dev", "cluster": "dev"}]})
     assert r.status_code == 422 and "go with a contract" in r.text
+
+
+def test_a_contract_app_with_an_identity_runs_as_it(session_factory, clients, monkeypatch):
+    """A repository's CI annotates the pod's ServiceAccount with its Google
+    account at deploy time; a contract app has no CI. Without the annotation in
+    what Gojira applies, kobo's pod ran as the bare pool identity and every
+    bucket call was a 403 (the stranger run of 2026-12-13)."""
+    def render(overlay):
+        return [{"kind": "ServiceAccount", "apiVersion": "v1", "metadata": {"name": "hello"}},
+                {"kind": "Deployment", "metadata": {"name": "hello"}}]
+
+    monkeypatch.setattr(steps_mod, "kustomize_build", render)
+    contract = CONTRACT + "identity: {gcp_roles: [roles/storage.admin]}\n"
+    app_id = _connect(session_factory, _cluster(session_factory), contract=contract)
+    config = Config.model_validate({"iam": {"grantable_roles": "roles/storage.admin"}})
+    with session_factory() as s:
+        app = s.get(App, app_id)
+        service.run_provision(s, app, clients, config)
+        s.refresh(app)
+        assert app.status == AppStatus.ACTIVE, [(r.step_name, r.error) for r in app.steps if r.error]
+    applied = [d for m in clients.kubectl_for.by_cluster["dev"].applied for d in yaml.safe_load_all(m) if d]
+    sa = next(d for d in applied if d["kind"] == "ServiceAccount" and d["metadata"]["name"] == "hello")
+    gsa = sa["metadata"]["annotations"]["iam.gke.io/gcp-service-account"]
+    assert gsa.endswith("@proj-a.iam.gserviceaccount.com")

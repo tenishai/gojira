@@ -1,7 +1,7 @@
 ---
 card: arch-card:gojira-provisioner-steps
 updated: 2026-12-13
-anchor: gojira/steps.py sha=0f04a9bc12fb0900c342bb5d7169667969f3f1ac
+anchor: gojira/steps.py sha=e282f774d6f36e953c6a96a705e9ef6a5309a587
 ---
 # provisioner-steps — the idempotent scoped step engine (Deploy loop)
 
@@ -83,3 +83,5 @@ registry; `pin_and_apply`: overlay pinned, applied, roll waited; Event
 `service.upgrade_image`. `Names.for_project` tolerates a missing repo owner.
 
 CHANGE 2026-12-13: steps.py — `WriteContract` also writes the app's `base_files` into k8s/base with a kustomization listing them; `GenerateArtifacts` keeps them (preserve_resources) exactly as it keeps a repository's app-authored base files.
+
+CHANGE 2026-12-13: steps.py — `pin_and_apply(run_identity=(ksa, gsa))` puts the Workload Identity annotation on the ServiceAccount in what a contract app's deploy applies (`run_identity_for` reads EnsureRunIdentity's record); a repo's CI still annotates at deploy time.

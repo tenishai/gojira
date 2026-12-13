@@ -1825,10 +1825,19 @@ def ensure_copied(gcp: GCPClient, image: str, target_repo: str) -> tuple[str, st
 def pin_and_apply(
     workdir: Path, env: Environment, target_repo: str, tag: str, digest: str,
     kubectl: KubectlClient, app: App, render=None, timeout_seconds: int = 600,
+    run_identity: tuple[str, str] | None = None,
 ) -> str | None:
     """Pin the environment's overlay to `target_repo:tag@digest`, apply what it
     renders, wait for the roll. The failure sentence when the roll did not
-    finish, else None. Shared by the deploy step and the upgrade press."""
+    finish, else None. Shared by the deploy step and the upgrade press.
+
+    `run_identity` is (ServiceAccount name, Google account email): the
+    Workload Identity annotation goes onto that ServiceAccount in what is
+    applied, so the pod starts as its account. For a repository the
+    generated CI writes it at deploy time from the RUN_SA variable; an app
+    deployed from a contract has no CI, and without this its pod ran as the
+    bare pool identity with none of its roles (kobo on the stranger run of
+    2026-12-13: every bucket call a 403)."""
     render = render or kustomize_build
     overlay = workdir / "k8s" / "overlays" / env.name
     kust_path = overlay / "kustomization.yaml"
@@ -1838,6 +1847,13 @@ def pin_and_apply(
     docs = render(overlay)
     if not docs:
         raise ValueError(f"k8s/overlays/{env.name} renders no objects — refusing an empty apply")
+    if run_identity is not None:
+        ksa, gsa = run_identity
+        sa = next((d for d in docs if d.get("kind") == "ServiceAccount"
+                   and (d.get("metadata") or {}).get("name") == ksa), None)
+        if sa is None:
+            raise ValueError(f"k8s/overlays/{env.name} renders no ServiceAccount {ksa} to carry {gsa}")
+        sa.setdefault("metadata", {}).setdefault("annotations", {})["iam.gke.io/gcp-service-account"] = gsa
     kubectl.apply(yaml.safe_dump_all(docs, sort_keys=False))
     if app.workload_class == "cron":
         return None
@@ -1877,7 +1893,8 @@ class DeployContract:
                 continue
             target_repo = f"{env.cluster.ar_repo}/{ctx.app.name}"
             tag, digest = ensure_copied(gcp, image, target_repo)
-            failure = pin_and_apply(_workdir(ctx), env, target_repo, tag, digest, kubectl_for(env.cluster), ctx.app)
+            failure = pin_and_apply(_workdir(ctx), env, target_repo, tag, digest, kubectl_for(env.cluster), ctx.app,
+                                    run_identity=run_identity_for(ctx.app, spec, env))
             pinned = f"{target_repo}:{tag}@{digest}"
             if failure:
                 ctx.app.events.append(Event(type="app.deploy_failed", payload_json=json.dumps({
@@ -1890,6 +1907,18 @@ class DeployContract:
             })))
             refs.append(f"{env.name}: {pinned}")
         return "; ".join(refs)
+
+
+def run_identity_for(app: App, spec: GeneratorSpec, env: Environment) -> tuple[str, str] | None:
+    """(ServiceAccount, Google account) the pod in `env` runs as, from the
+    record EnsureRunIdentity left; None when the contract declares no identity."""
+    if spec.identity is None:
+        return None
+    gsa = (json.loads(app.run_identity_json or "{}").get("gsa_by_project") or {}).get(env.cluster.gcp_project)
+    if not gsa:
+        raise ValueError(f"{app.name} declares an identity but none is recorded for {env.cluster.gcp_project}: "
+                         "the identity steps did not run")
+    return spec.ksa_name, gsa
 
 
 def per_app_steps(app: App | None = None) -> list[Step]:
