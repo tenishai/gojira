@@ -6,6 +6,15 @@ All notable changes to Gojira are documented here. The format loosely follows
 
 ## [Unreleased]
 
+### Fixed
+
+- **An install survives a dropped upload stream.** The first v1.8.0 install
+  on dev stopped when Artifact Registry dropped an HTTP/2 stream in the middle
+  of copying the release image (`stream error … PROTOCOL_ERROR`); nothing had
+  been applied and a rerun finished. The copy is idempotent, so `make install`
+  now tries it three times, ten seconds apart, before it stops. The digest it
+  reads back still decides whether what landed is the release.
+
 ## [v1.8.0] - 2026-12-13
 
 ### Added

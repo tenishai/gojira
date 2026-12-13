@@ -60,3 +60,24 @@ cloud_build_image() {
   done
   rm -f "$BUILD_LOG"
 }
+
+# Copy the published release <source> (tag@digest) to <target> (repo:tag), every
+# platform of it. Artifact Registry sometimes drops an HTTP/2 upload stream
+# mid-copy ("stream error … PROTOCOL_ERROR", the first v1.8.0 install on
+# 2026-12-13); the copy is idempotent (crane skips the blobs already there), so
+# a failed attempt is tried again, three in all. The digest read back after
+# this is what decides whether the copy is the release.
+copy_release_image() {
+  local source="$1" target="$2" attempt
+  for attempt in 1 2 3; do
+    if crane copy "$source" "$target"; then
+      return 0
+    fi
+    [ "$attempt" = 3 ] && break
+    echo "the copy into ${target%%:*} did not finish — trying again in 10s (attempt $attempt of 3)"
+    sleep 10
+  done
+  echo "error: could not copy $source to $target in three attempts" >&2
+  exit 1
+}
+
