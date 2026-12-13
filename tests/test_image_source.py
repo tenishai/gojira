@@ -104,6 +104,7 @@ def test_bootstrap_copies_or_builds_from_the_scripts_answer():
     text = (ROOT / "scripts" / "bootstrap.sh").read_text()
     assert '. "$REPO_ROOT/scripts/image.sh"' in text
     assert 'read -r IMAGE_SOURCE IMAGE_TAG IMAGE_WHY <<<"$(gojira_image_source "$REPO_ROOT" "$RELEASES")"' in text
-    assert "crane copy" in text and "cloud_build_image" in text
-    assert "gcloud builds submit" in (ROOT / "scripts" / "image.sh").read_text()
+    assert "copy_release_image" in text and "cloud_build_image" in text
+    image_sh = (ROOT / "scripts" / "image.sh").read_text()
+    assert "gcloud builds submit" in image_sh and "crane copy" in image_sh
     assert '[ "$IMAGE_DIGEST" != "${PUBLISHED_DIGEST:-}" ]' in text

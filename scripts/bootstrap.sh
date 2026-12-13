@@ -106,7 +106,7 @@ if [ "$IMAGE_SOURCE" = copy ]; then
   # with this account's token, the public source needs none.
   gcloud auth print-access-token --project "$PROJECT" 2>/dev/null \
     | crane auth login "${REGION}-docker.pkg.dev" -u oauth2accesstoken --password-stdin >/dev/null
-  crane copy "${RELEASES}:${IMAGE_TAG}@${PUBLISHED_DIGEST}" "${AR_PATH}/gojira:${IMAGE_TAG}"
+  copy_release_image "${RELEASES}:${IMAGE_TAG}@${PUBLISHED_DIGEST}" "${AR_PATH}/gojira:${IMAGE_TAG}"
 else
   echo "image: building on Cloud Build — ${IMAGE_WHY}"
   gcloud services enable cloudbuild.googleapis.com --project "$PROJECT" --quiet
