@@ -1,7 +1,7 @@
 ---
 card: arch-card:gojira-provisioner-steps
 updated: 2026-12-13
-anchor: gojira/steps.py sha=0f04a9bc12fb0900c342bb5d7169667969f3f1ac
+anchor: gojira/steps.py sha=d9c3642d0dbf7cd2d9999d467887a4e8303a4730
 ---
 # provisioner-steps — the idempotent scoped step engine (Deploy loop)
 
@@ -83,3 +83,5 @@ registry; `pin_and_apply`: overlay pinned, applied, roll waited; Event
 `service.upgrade_image`. `Names.for_project` tolerates a missing repo owner.
 
 CHANGE 2026-12-13: steps.py — `WriteContract` also writes the app's `base_files` into k8s/base with a kustomization listing them; `GenerateArtifacts` keeps them (preserve_resources) exactly as it keeps a repository's app-authored base files.
+
+CHANGE 2026-12-13: steps.py — `pin_and_apply` reads a 'progress deadline' failure against the Deployment's status (`_all_replicas_serving`): every replica updated and ready means the deadline was an earlier roll's.

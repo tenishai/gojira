@@ -6,6 +6,15 @@ All notable changes to Gojira are documented here. The format loosely follows
 
 ## [Unreleased]
 
+### Fixed
+
+- **An old rollout deadline is not a failed deploy.** When an earlier roll ran
+  out of time (cabal's pod waiting on a Secret, on the stranger run of
+  2026-12-13) and the pod then came up, the next deploy's `rollout status`
+  still repeated the old deadline, since an apply that changes nothing starts
+  no new roll. With every replica of the current spec updated and ready, the
+  deploy now stands; one short is still a failure.
+
 ## [v1.8.1] - 2026-12-13
 
 ### Added
