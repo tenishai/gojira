@@ -1,13 +1,21 @@
 {# Gojira's own version card on the Clusters page (issue #178): what runs
    here, what is newest, one button. While a press runs the card polls; once
-   nothing is in flight the route answers HX-Refresh and the page reloads. #}
+   nothing is in flight the route answers HX-Redirect to a plain /clusters.
+   The roll replaces the pod answering the polls: while no Gojira answers (a
+   minute through the front door; for good through a port-forward, which ends
+   with the old pod) the card says so instead of waiting in silence. #}
 <div id="gojira" class="card"
-     {% if g.in_flight %}hx-get="/gojira/card?poll=1" hx-trigger="every 5s" hx-swap="outerHTML"{% endif %}>
+     {% if g.in_flight %}hx-get="/gojira/card?poll=1" hx-trigger="every 5s" hx-swap="outerHTML"
+     hx-on::send-error="this.querySelector('.away').hidden = false"
+     hx-on::response-error="this.querySelector('.away').hidden = false"{% endif %}>
   {% if g.in_flight %}
     <div style="padding:10px 12px;border-radius:8px;background:#fffbeb;border:1px solid #fcd34d">
       <strong>Upgrading Gojira {{ g.in_flight.from }} → {{ g.in_flight.to }}</strong>
       <span class="muted">pressed by {{ g.in_flight.actor }}, {{ g.in_flight.minutes }} min ago.
       The pod is replaced by the roll: this page may not answer for a minute, then reloads on the new version.</span>
+      <div class="away err" hidden>Gojira is not answering at this address yet. Replacing the pod takes about a
+        minute; if this page came through a <span class="mono">kubectl port-forward</span>, that ended with the old pod:
+        start it again and this page reloads once the new Gojira answers.</div>
       {% if g.in_flight.silent %}<div class="err">Nothing has settled this press in {{ g.in_flight.minutes }} minutes:
         <span class="mono">kubectl -n gojira get pods</span> says where it is.</div>{% endif %}
     </div>

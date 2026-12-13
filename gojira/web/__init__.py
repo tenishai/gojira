@@ -112,9 +112,11 @@ def create_app(
         # Gojira's own version card (issue #178): what runs here and what is
         # newest, loaded after the Clusters page so a slow registry never holds
         # it. `poll=1` is the card asking again while a press runs; once nothing
-        # is in flight the page reloads and the footer says the new version.
+        # is in flight the browser goes to a plain /clusters (not a reload of
+        # the press's URL, whose ?notice= still said "Upgrading") and the
+        # footer says the new version.
         view = selfupgrade.gojira_view(session, request.app.state.config, request.app.state.clients)
-        headers = {"HX-Refresh": "true"} if poll and view.in_flight is None else {}
+        headers = {"HX-Redirect": "/clusters"} if poll and view.in_flight is None else {}
         return TEMPLATES.TemplateResponse(request, "_gojira.html", {"g": view}, headers=headers)
 
     @app.post("/gojira/upgrade")
@@ -132,7 +134,8 @@ def create_app(
             request.app.state.session_factory, request.app.state.config, request.app.state.clients,
             plan, identity_from(request),
         )
-        msg = f"Upgrading Gojira to {plan.version}: the card follows the press, then the page reloads"
+        msg = (f"Upgrading Gojira to {plan.version}: the card follows the press, then the page reloads "
+               "(opened through a port-forward? start it again once the pod is replaced)")
         return RedirectResponse(f"/clusters?notice={quote(msg)}", status_code=303)
 
     @app.post("/clusters/{cluster_id}/deploy-agent")
@@ -335,11 +338,11 @@ def create_app(
         # What runs and what is newer (issue #182), loaded after the page so a
         # slow cluster or registry never holds it; every failure is a sentence.
         # `poll=1` is the card asking again while a press runs (#190): once
-        # nothing is in flight the whole page reloads, so the history and the
-        # notice above the card stop describing the moment before the press.
+        # nothing is in flight the browser goes to the plain app page, so the
+        # history catches up and the press's ?notice= ("Upgrading to …") is gone.
         view = service.app_status(session, app_id)
         rel = service.releases_view(session, app_id, request.app.state.clients)
-        headers = {"HX-Refresh": "true"} if poll and view.upgrade_in_flight is None else {}
+        headers = {"HX-Redirect": f"/apps/{app_id}"} if poll and view.upgrade_in_flight is None else {}
         return TEMPLATES.TemplateResponse(request, "_running.html", {"v": view, "r": rel}, headers=headers)
 
     @app.post("/apps/{app_id}/image")

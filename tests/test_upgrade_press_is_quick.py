@@ -49,17 +49,17 @@ def test_the_press_returns_while_the_upgrade_runs_and_the_card_follows_it(tmp_pa
     partial = r.text
     assert "Upgrading to" in partial and f"ghcr.io/acme/a:1.1.0@{NEW}" in partial
     assert 'hx-trigger="every 5s"' in partial, "the card polls while a press is in flight"
-    assert "HX-Refresh" not in r.headers, "no reload while the press runs"
+    assert "HX-Redirect" not in r.headers, "no reload while the press runs"
     assert _events(web, app_id)[0][0] == "app.upgrade_started"
 
     gcp.go.set()
     web.app.state.upgrade_threads[app_id].join(10)
     assert _events(web, app_id)[0][0] == "app.upgraded"
     r = web.get(f"/apps/{app_id}/running?poll=1")
-    assert r.headers.get("HX-Refresh") == "true", "the settled press reloads the page: history and notice catch up"
+    assert r.headers.get("HX-Redirect") == f"/apps/{app_id}", "the settled press lands on the plain page: no stale notice"
     partial = r.text
     assert "Upgrading to" not in partial and 'hx-trigger="every 5s"' not in partial
-    assert "HX-Refresh" not in web.get(f"/apps/{app_id}/running").headers, "the page's own first load never reloads"
+    assert "HX-Redirect" not in web.get(f"/apps/{app_id}/running").headers, "the page's own first load never reloads"
     page = web.get(f"/apps/{app_id}").text
     assert f"ghcr.io/acme/a:1.1.0@{NEW}" in page and "Roll back to the previous image" in page
     assert f'value="ghcr.io/acme/a:1.0.0@{OLD}"' in page
