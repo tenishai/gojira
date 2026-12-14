@@ -421,3 +421,27 @@ def test_a_contract_app_with_an_identity_runs_as_it(session_factory, clients, mo
     sa = next(d for d in applied if d["kind"] == "ServiceAccount" and d["metadata"]["name"] == "hello")
     gsa = sa["metadata"]["annotations"]["iam.gke.io/gcp-service-account"]
     assert gsa.endswith("@proj-a.iam.gserviceaccount.com")
+
+
+def test_an_install_without_a_github_app_takes_contracts_and_refuses_repositories(session_factory, clients):
+    """The try-it-out path (no GitHub org): the Connect page offers the
+    contract alone and says why; a repository is refused with that sentence
+    on the page and on the API; a contract deploys as it does anywhere."""
+    from gojira.github import NO_GITHUB, NoGitHub
+
+    clients.github = NoGitHub()
+    cid = _cluster(session_factory)
+    client = TestClient(create_app(session_factory, clients=clients))
+    page = client.get("/connect").text
+    assert 'name="repo_select"' not in page and 'name="repo_manual"' not in page
+    assert "this install has no GitHub App" in page and "<details open>" in page
+    r = client.post("/connect", data={"name": "x", "repo_manual": "acme/x", "workload_class": "web",
+                                     "cluster_dev": str(cid)}, follow_redirects=False)
+    assert r.status_code == 303 and "no%20GitHub%20App" in r.headers["location"]
+    r = client.post("/api/v1/apps", json={"name": "x", "repo_full_name": "acme/x", "workload_class": "web",
+                                         "environments": [{"name": "dev", "cluster": "dev"}]})
+    assert r.status_code == 422 and r.json()["error"] == NO_GITHUB
+    r = client.post("/api/v1/apps", json={"name": "hello", "contract": CONTRACT,
+                                         "environments": [{"name": "dev", "cluster": "dev"}]})
+    assert r.status_code == 201, r.text
+    assert _wait_active(client, r.json()["id"]) == "active"

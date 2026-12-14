@@ -7,6 +7,7 @@ thread, and exposes read models over the ledger/events for the UI to poll.
 
 import json
 import logging
+import os
 import re
 import shutil
 import tempfile
@@ -25,7 +26,8 @@ from gojira import drift_scan
 from gojira.config import Config
 from gojira.generator import check_base_files, contract_fingerprint, read_app_class, read_app_needs
 from gojira.gcp import GcloudClient, GCPClient, version_key
-from gojira.github import CI_WORKFLOW, GhCLI, GitHubAppClient, GitHubClient, GitHubError
+from gojira.github import CI_WORKFLOW, GhCLI, GitHubAppClient, GitHubClient, GitHubError, NoGitHub
+from gojira.github import NO_GITHUB as NO_GITHUB  # the web layer says it
 from gojira.installations import DbInstallationResolver
 from gojira.k8s import K8sError, KubectlCLI, KubectlClient, kustomize_build
 from gojira.models import (
@@ -64,12 +66,18 @@ def build_github_client(
 
     The App backend needs a durable resolver, so it requires a session factory;
     without one (or without App config) we fall back to GhCLI's operator session.
+    Inside a cluster there is no operator session: an install made without an
+    App (the try-it-out path, no GitHub org) gets NoGitHub, which refuses every
+    repository operation with a sentence instead of a gh error.
     """
     gh = config.github
     if gh.app_id and gh.private_key_path and session_factory is not None:
         private_key = Path(gh.private_key_path).read_text()
         log.info("using GitHub App backend (app_id=%s)", gh.app_id)
         return GitHubAppClient(gh.app_id, private_key, DbInstallationResolver(session_factory))
+    if os.environ.get("KUBERNETES_SERVICE_HOST"):
+        log.info("no GitHub App: apps are deployed from their contracts; repositories are refused")
+        return NoGitHub()
     log.info("using gh-CLI GitHub backend")
     return GhCLI()
 

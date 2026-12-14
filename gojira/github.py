@@ -1,13 +1,16 @@
 """GitHub + git operations behind an interface.
 
-Steps depend on the GitHubClient ABC. Two backends implement it:
+Steps depend on the GitHubClient ABC. Three backends implement it:
 
 - GhCLI: shells out to `git` and `gh` using the operator's `gh auth` session.
   The honest single-tenant story — runs anywhere the operator is logged in.
 - GitHubAppClient: authenticates as a GitHub App installation (RS256 JWT →
   installation access token), talks REST over httpx, and pushes over a
   token-authed remote. The hosted, webhook-driven path. Selected when the App
-  is configured (see service._build_github_client).
+  is configured (see service.build_github_client).
+- NoGitHub: an install with no App, inside a cluster (no operator session
+  either). Every operation refuses with one sentence naming the way in that
+  needs no repository: an app deployed from its contract (issue #198).
 
 Both share the auth-free local git mechanics in _LocalGit.
 """
@@ -92,6 +95,10 @@ def merge_refused(exc: GitHubError) -> bool:
 
 class GitHubClient(ABC):
     """The GitHub/git operations the provisioner needs."""
+
+    # False only for NoGitHub: the Connect page and the connect routes ask
+    # this before offering or accepting a repository.
+    available = True
 
     @abstractmethod
     def list_repos(self, limit: int = 200) -> list[str]:
@@ -667,3 +674,38 @@ class GitHubAppClient(_LocalGit, GitHubClient):
         result = self._runner.run([self._git, "clone", url, str(workdir)])
         if result.returncode != 0:
             raise GitHubError(f"clone {repo} failed: {result.stderr or result.stdout}")
+
+
+NO_GITHUB = (
+    "this install has no GitHub App, so it connects no repositories: an app here is deployed "
+    "from its contract (paste it on the Connect page, or POST /api/v1/apps with contract). "
+    "To connect repositories, run make install again with GOJIRA_GITHUB_APP_ID and "
+    "GOJIRA_GITHUB_APP_PEM set"
+)
+
+
+class NoGitHubError(RuntimeError):
+    pass
+
+
+def _refuse(name: str):
+    def method(self, *args, **kwargs):
+        raise NoGitHubError(NO_GITHUB)
+
+    method.__name__ = name
+    return method
+
+
+# Every abstract operation refuses; listing repos is the one question with an
+# honest answer (none). Built from the ABC's own list so an operation added
+# there is refused here without anyone remembering to.
+NoGitHub: type[GitHubClient] = type(
+    "NoGitHub",
+    (GitHubClient,),
+    {
+        **{name: _refuse(name) for name in GitHubClient.__abstractmethods__},
+        "list_repos": lambda self, limit=200: [],
+        "available": False,
+        "__doc__": "An install with no GitHub App: refuses every GitHub operation with NO_GITHUB.",
+    },
+)

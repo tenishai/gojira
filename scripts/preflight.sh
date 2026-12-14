@@ -78,8 +78,10 @@ if [ -n "${GOJIRA_GITHUB_APP_ID:-}" ]; then
     ''|*[!0-9]*) fail "GOJIRA_GITHUB_APP_ID must be the App's numeric id, got: $GOJIRA_GITHUB_APP_ID" ;;
     *) ok "GitHub App id $GOJIRA_GITHUB_APP_ID" ;;
   esac
+elif [ -z "${GOJIRA_GITHUB_APP_PEM:-}" ]; then
+  ok "no GitHub App: apps are deployed from their contracts; repositories are refused"
 else
-  warn "GOJIRA_GITHUB_APP_ID not set (bootstrap requires it)"
+  fail "GOJIRA_GITHUB_APP_PEM is set without GOJIRA_GITHUB_APP_ID: set both, or neither"
 fi
 if [ -n "${GOJIRA_GITHUB_APP_PEM:-}" ]; then
   if [ ! -f "$GOJIRA_GITHUB_APP_PEM" ]; then
@@ -89,8 +91,8 @@ if [ -n "${GOJIRA_GITHUB_APP_PEM:-}" ]; then
   else
     fail "$GOJIRA_GITHUB_APP_PEM is not a readable private key (download the .pem from the App's settings page)"
   fi
-else
-  warn "GOJIRA_GITHUB_APP_PEM not set (bootstrap requires it)"
+elif [ -n "${GOJIRA_GITHUB_APP_ID:-}" ]; then
+  fail "GOJIRA_GITHUB_APP_ID is set without GOJIRA_GITHUB_APP_PEM: set both, or neither"
 fi
 
 echo

@@ -42,6 +42,9 @@ def _keys_bootstrap_creates(secret: str) -> set[str]:
     while lines[i].rstrip().endswith("\\"):  # follow the line continuations
         i += 1
         block.append(lines[i])
+    # The App's key rides an array set just above (an install without a
+    # GitHub App leaves it out); it is still a key bootstrap creates.
+    block += [line for line in lines[: starts[0]] if "KEY_ARG=(" in line]
     return set(re.findall(r"--from-(?:literal|file)=(\w+)=", "\n".join(block)))
 
 
@@ -333,3 +336,15 @@ def test_a_dropped_upload_stream_does_not_fail_the_install(tmp_path):
 def test_a_copy_that_keeps_failing_stops_after_three_attempts(tmp_path):
     assert _run_copy(tmp_path / "down", "down") == (1, 3)
 
+
+
+def test_an_install_without_a_github_app_starts():
+    """No GitHub org (the try-it-out path): bootstrap takes the App's id and
+    key together or not at all, never wipes a key an install already has,
+    and the pod mounts the Secret's key only when it is there."""
+    assert 'APP_ID="${GOJIRA_GITHUB_APP_ID:-}"' in BOOTSTRAP and 'PEM="${GOJIRA_GITHUB_APP_PEM:-}"' in BOOTSTRAP
+    assert "together, or neither" in BOOTSTRAP
+    assert '[ -z "$PEM" ] && [ -n "$(existing_key private_key)" ]' in BOOTSTRAP
+    deployment = next(d for d in _manifest_docs(ROOT / "deploy" / "deployment.yaml") if d["kind"] == "Deployment")
+    volume = next(v for v in deployment["spec"]["template"]["spec"]["volumes"] if v["name"] == "github-app")
+    assert volume["secret"]["optional"] is True

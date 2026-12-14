@@ -23,7 +23,7 @@ repo of yours. Already have a cluster? Read
 | `gcloud`, `kubectl`, `terraform`, `openssl`, `gh` | No Docker: images build in Cloud Build, so an ARM laptop is safe. |
 | GitHub Actions runners for your app repos | GitHub's hosted runners need nothing. Your own runners need `docker` (for apps built from their repo), `python3` and `curl`; the generated workflow fetches PyYAML, `gcloud`, `kubectl` and `kustomize` itself when they are missing, each pinned, so GitHub's bare `actions-runner` image (actions-runner-controller's default) is enough. It never runs `apt`. A runner image that already carries `python3-yaml`, `gcloud`, `kubectl` and `kustomize` skips every fetch and saves a couple of minutes a build. Put their label in `GOJIRA_CI_RUNNER` and Gojira sets a repository variable of the same name on every private repo it connects (an org-level variable would not reach private repos on GitHub Free); empty it and the next Provision removes the variable again. A public repo never gets one: its generated workflows run on GitHub's hosted runners outright (the generated workflow runs on push, not on pull requests, so this is a rule about public repos, not a fork hazard). An arm64 runner builds arm64 images: set `GOJIRA_DEFAULT_ARCH=arm64` (and how your clusters provide it, e.g. `GOJIRA_DEFAULT_NODE_SELECTOR={cloud.google.com/compute-class: Scale-Out}` on Autopilot) so every app is built and scheduled arm64 unless its `gojira.yaml` says otherwise. Prefer arm64 where both sides can: it is cheaper and more available than amd64. A GitHub-hosted `ubuntu-latest` runner cannot build arm64, so leave the default empty (amd64) with hosted runners. **Give the runner its own `CLOUDSDK_CONFIG` and `KUBECONFIG`** (environment variables in its service unit): the generated workflow signs gcloud in with the app's identity, and on a runner that shares a person's home directory that sign-in replaces the person's active account. |
 | `gke-gcloud-auth-plugin` | `gcloud components install gke-gcloud-auth-plugin` |
-| A GitHub App | Ten minutes: [github-app-setup.md](github-app-setup.md) §1–§3. You need its numeric **App ID** and its **private key** (`.pem`). |
+| A GitHub App | Ten minutes: [github-app-setup.md](github-app-setup.md) §1–§3. You need its numeric **App ID** and its **private key** (`.pem`). Only to connect repositories: see [Without a GitHub App](#without-a-github-app) for an install that deploys apps from their contracts alone. |
 
 ```bash
 git clone https://github.com/tenishai/gojira && cd gojira
@@ -411,6 +411,23 @@ For a machine: `GET /api/v1/gojira` returns the card (`version`, `newest`,
 `offer`, `previous`, `in_flight`) and `POST /api/v1/gojira/upgrade
 {"version": "v1.7.0"}` is the press (202, or 422 with the sentence), both
 with the bearer token.
+
+---
+
+## Without a GitHub App
+
+To try Gojira with no GitHub organization, leave `GOJIRA_GITHUB_APP_ID` and
+`GOJIRA_GITHUB_APP_PEM` out of `gojira.env` (both, not one) and run
+`make install`. Every app is then deployed from its contract: paste it on the
+Connect page, or `POST /api/v1/apps` with `contract` (and `base_files` for any
+`k8s/base` file the app brings). The contract names a published `image:`;
+Gojira copies it into the install's registry by digest, applies, and an
+upgrade is a press on the app's page. No repository, setup PR or Actions run.
+
+Repositories are refused with a sentence that says this. To connect them
+later, create the App, set both lines and run `make install` again. A rerun
+that drops the two lines from an install that has an App stops before
+touching the Secret, so the App is never taken away by accident.
 
 ---
 

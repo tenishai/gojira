@@ -6,6 +6,19 @@ All notable changes to Gojira are documented here. The format loosely follows
 
 ## [Unreleased]
 
+### Added
+
+- **An install without a GitHub App.** Leave `GOJIRA_GITHUB_APP_ID` and
+  `GOJIRA_GITHUB_APP_PEM` out of `gojira.env` and `make install` sets Gojira
+  up with no GitHub organization: every app is deployed from its contract
+  (#198), and a repository is refused on the Connect page and the API with a
+  sentence that says how to add an App later. The Connect page offers the
+  contract alone. Inside the cluster an install with no App gets a GitHub
+  client that refuses every operation with that sentence, never a `gh` error.
+  A rerun that drops the two lines from an install that has an App stops
+  before touching its Secret. This is Gojira's half of trying the stack
+  without GitHub.
+
 ## [v1.8.2] - 2026-12-13
 
 ### Fixed
