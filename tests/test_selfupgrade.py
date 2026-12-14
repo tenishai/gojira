@@ -70,7 +70,7 @@ def test_the_card_offers_the_newest_release_above_what_runs(session_factory):
 def test_the_newest_release_running_offers_nothing_and_says_so(session_factory):
     with session_factory() as s:
         v = selfupgrade.gojira_view(s, _config("v1.7.0"), _clients())
-    assert v.offer is None and v.reason == "v1.7.0 is the newest release"
+    assert v.offer is None and v.reason == "You're on the newest version."
 
 
 def test_a_build_between_releases_is_offered_the_newest_release(session_factory):
@@ -82,7 +82,7 @@ def test_a_build_between_releases_is_offered_the_newest_release(session_factory)
 def test_a_hand_made_install_has_no_version_and_is_offered_nothing(session_factory):
     with session_factory() as s:
         v = selfupgrade.gojira_view(s, _config(""), _clients())
-    assert v.offer is None and not v.can_press and "unknown" in v.reason and v.newest.tag == "v1.7.0"
+    assert v.offer is None and not v.can_press and "can't tell which version" in v.reason and v.newest.tag == "v1.7.0"
 
 
 def test_outside_a_cluster_nothing_is_offered(session_factory):
@@ -96,7 +96,7 @@ def test_a_registry_that_cannot_be_read_is_a_sentence(session_factory):
     gcp.list_error = RuntimeError("crane ls: 503")
     with session_factory() as s:
         v = selfupgrade.gojira_view(s, _config(), _clients(gcp=gcp))
-    assert v.error.startswith("could not list ghcr.io/tenishai/gojira") and v.offer is None
+    assert v.error.startswith("Couldn't check for new versions at ghcr.io/tenishai/gojira") and v.offer is None
 
 
 def test_the_previous_version_is_what_the_last_upgrade_replaced(session_factory):
@@ -135,7 +135,7 @@ def test_refused_while_a_press_is_in_flight(session_factory):
     with session_factory() as s:
         s.add(Event(type="gojira.upgrade_started", payload_json=json.dumps({"from": "v1.6.2", "to": "v1.7.0"})))
         s.commit()
-        with pytest.raises(ValueError, match="already in flight"):
+        with pytest.raises(ValueError, match="already running"):
             selfupgrade.plan(s, _config(), _clients(), "v1.7.0")
 
 
@@ -223,7 +223,7 @@ def test_the_clusters_page_loads_the_card_after_the_page(session_factory):
 def test_the_card_says_what_runs_and_offers_the_newest(session_factory):
     card = _web(session_factory, _clients()).get("/gojira/card")
     assert card.status_code == 200
-    assert "Gojira v1.6.2</strong> runs here" in card.text and "v1.7.0</a> is the newest release" in card.text
+    assert "Gojira v1.6.2.</strong>" in card.text and "A newer version is out: <strong>v1.7.0</strong>" in card.text
     assert 'name="version" value="v1.7.0"' in card.text and "Upgrade to v1.7.0" in card.text
     assert "HX-Redirect" not in card.headers
 
@@ -237,7 +237,7 @@ def test_the_press_answers_at_once_and_the_card_follows_then_the_page_reloads(se
     own = _own()
     web = _web(session_factory, _clients(own=own))
     done = web.post("/gojira/upgrade", data={"version": "v1.7.0"}, follow_redirects=False)
-    assert done.status_code == 303 and "Upgrading%20Gojira%20to%20v1.7.0" in done.headers["location"]
+    assert done.status_code == 303 and done.headers["location"] == "/clusters", "the card says it; no second line above it"
     web.app.state.upgrade_threads["gojira"].join(timeout=10)
     assert own.resources[("gojira", "configmap", "gojira-install")]["data"]["GOJIRA_VERSION"] == "v1.7.0"
     # settled: the polling card asks the page to reload
@@ -256,7 +256,7 @@ def test_the_card_polls_while_a_press_is_in_flight(session_factory):
         s.add(Event(type="gojira.upgrade_started", payload_json=json.dumps({"from": "v1.6.2", "to": "v1.7.0", "actor": "a"})))
         s.commit()
     card = _web(session_factory, _clients()).get("/gojira/card?poll=1")
-    assert 'hx-get="/gojira/card?poll=1"' in card.text and "Upgrading Gojira v1.6.2 → v1.7.0" in card.text
+    assert 'hx-get="/gojira/card?poll=1"' in card.text and "Upgrading Gojira to v1.7.0" in card.text
     assert "HX-Redirect" not in card.headers
 
 
@@ -312,3 +312,43 @@ def test_the_receipt_is_written_before_anything_is_patched(session_factory):
         p = selfupgrade.plan(s, _config(), clients, "v1.7.0")
     selfupgrade.start(session_factory, _config(), clients, p, actor="a").join(timeout=10)
     assert len(seen) == 2 and all("gojira.upgrade" in types for types in seen), seen
+
+
+def _event(session_factory, type_, **payload):
+    with session_factory() as s:
+        s.add(Event(type=type_, payload_json=json.dumps(payload)))
+        s.commit()
+
+
+def test_the_card_says_an_upgrade_finished_on_what_runs_now(session_factory):
+    """The person who pressed sees how it ended, not only a new version number."""
+    _event(session_factory, "gojira.upgrade_started", **{"from": "v1.6.1", "to": "v1.6.2", "actor": "kim"})
+    _event(session_factory, "gojira.upgrade", **{"from": "v1.6.1", "to": "v1.6.2", "actor": "kim"})
+    card = " ".join(_web(session_factory, _clients()).get("/gojira/card").text.split())
+    assert "Upgraded to v1.6.2 by kim, just now." in card
+    # an upgrade onto some other version than what runs is not this one's news
+    with session_factory() as s:
+        done, failed = selfupgrade.outcome(selfupgrade._events(s), "v1.7.0")
+    assert done is None and failed is None
+
+
+def test_the_card_says_an_upgrade_stopped_and_what_still_runs(session_factory):
+    _event(session_factory, "gojira.upgrade_started", **{"from": "v1.6.2", "to": "v1.7.0", "actor": "kim"})
+    _event(session_factory, "gojira.upgrade_failed", to="v1.7.0", actor="kim", error="the copy was refused")
+    card = " ".join(_web(session_factory, _clients()).get("/gojira/card").text.split())
+    assert "The upgrade to v1.7.0 didn't finish: the copy was refused." in card
+    assert "Nothing was changed." in card and "Upgrade to v1.7.0" in card
+
+
+def test_the_card_speaks_plainly():
+    """No workshop words on the card (AGENTS.md, "Words in the UI")."""
+    import re
+    from pathlib import Path
+
+    import gojira.web as web
+
+    html = (Path(web.__file__).parent / "templates" / "_gojira.html").read_text().split("#}", 1)[1]
+    html = re.sub(r'<span class="mono">.*?</span>', "", html, flags=re.S)  # commands to type stay as they are
+    words = re.sub(r"<[^>]+>|{[%{].*?[%}]}", " ", html, flags=re.S).lower()
+    for jargon in ("pod", "roll", "press", "knob", "front door", "secret", "make install"):
+        assert jargon not in words, jargon

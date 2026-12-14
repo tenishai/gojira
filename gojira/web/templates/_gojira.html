@@ -1,37 +1,44 @@
 {# Gojira's own version card on the Clusters page (issue #178): what runs
-   here, what is newest, one button. While a press runs the card polls; once
-   nothing is in flight the route answers HX-Redirect to a plain /clusters.
-   The roll replaces the pod answering the polls: while no Gojira answers (a
+   here, what is newest, one button. While an upgrade runs the card polls;
+   once nothing is running the route answers HX-Redirect to a plain /clusters.
+   The upgrade restarts the pod answering the polls: while no Gojira answers (a
    minute through the front door; for good through a port-forward, which ends
-   with the old pod) the card says so instead of waiting in silence. #}
+   with the old pod) the card says so instead of waiting in silence.
+   Words on this card are for someone who has never talked to us: no pods,
+   rolls, presses or knobs (AGENTS.md, "Words in the UI"). #}
 <div id="gojira" class="card"
      {% if g.in_flight %}hx-get="/gojira/card?poll=1" hx-trigger="every 5s" hx-swap="outerHTML"
      hx-on::send-error="this.querySelector('.away').hidden = false"
      hx-on::response-error="this.querySelector('.away').hidden = false"{% endif %}>
   {% if g.in_flight %}
     <div style="padding:10px 12px;border-radius:8px;background:#fffbeb;border:1px solid #fcd34d">
-      <strong>Upgrading Gojira {{ g.in_flight.from }} → {{ g.in_flight.to }}</strong>
-      <span class="muted">pressed by {{ g.in_flight.actor }}, {{ g.in_flight.minutes }} min ago.
-      The pod is replaced by the roll: this page may not answer for a minute, then reloads on the new version.</span>
-      <div class="away err" hidden>Gojira is not answering at this address yet. Replacing the pod takes about a
-        minute; if this page came through a <span class="mono">kubectl port-forward</span>, that ended with the old pod:
-        start it again and this page reloads once the new Gojira answers.</div>
-      {% if g.in_flight.silent %}<div class="err">Nothing has settled this press in {{ g.in_flight.minutes }} minutes:
-        <span class="mono">kubectl -n gojira get pods</span> says where it is.</div>{% endif %}
+      <strong>Upgrading Gojira to {{ g.in_flight.to }}</strong>
+      <span class="muted">(started by {{ g.in_flight.actor }}, {% if g.in_flight.minutes %}{{ g.in_flight.minutes }} min ago{% else %}just now{% endif %}).
+      Gojira is restarting, so this page may stop answering for about a minute. It reloads by itself when the upgrade is done.</span>
+      <div class="away err" hidden>Gojira isn't answering yet. This usually takes about a minute. If you opened this page
+        with <span class="mono">kubectl port-forward</span>, the restart closed that connection: run the same command
+        again, then reload this page.</div>
+      {% if g.in_flight.silent %}<div class="err">This upgrade hasn't finished after {{ g.in_flight.minutes }} minutes,
+        so something may be stuck. <span class="mono">kubectl -n gojira get pods</span> shows what's happening.</div>{% endif %}
     </div>
   {% else %}
-    <div>
-      <strong>Gojira {{ g.running or "of an unknown version" }}</strong> runs here{% if g.newest %};
-        <a href="{{ g.newest.notes_url or '#' }}">{{ g.newest.tag }}</a> is the newest release{% endif %}.
-    </div>
+    {% if g.done %}
+      <div class="ok news" style="margin-bottom:8px">Upgraded to {{ g.done.to }} by {{ g.done.actor }},
+        {% if g.done.minutes %}{{ g.done.minutes }} min ago{% else %}just now{% endif %}.</div>
+    {% elif g.failed %}
+      <div class="err news" style="margin-bottom:8px">The upgrade to {{ g.failed.to }} didn't finish: {{ g.failed.error }}.
+        Nothing was changed.</div>
+    {% endif %}
+    <div><strong>Gojira {{ g.running or "(version unknown)" }}.</strong>
+      {% if g.offer %}A newer version is out: <strong>{{ g.offer.tag }}</strong>
+        {% if g.offer.notes_url %}(<a href="{{ g.offer.notes_url }}">what's new</a>){% endif %}.{% endif %}</div>
     {% if g.error %}<div class="err">{{ g.error }}</div>{% endif %}
     {% if g.offer and g.can_press %}
       <form method="post" action="/gojira/upgrade" class="row" style="align-items:flex-end">
         <input type="hidden" name="version" value="{{ g.offer.tag }}">
-        <div class="muted" style="flex:3">Copies <span class="mono">{{ g.releases }}:{{ g.offer.tag }}</span> into this install's
-          registry and rolls the pod. The Secret, the data volume, the front door and the knobs stay as they are;
-          {% if g.offer.notes_url %}<a href="{{ g.offer.notes_url }}">the release notes</a>{% else %}the release notes{% endif %}
-          say if a <span class="mono">make install</span> is wanted after.</div>
+        <div class="muted" style="flex:3">Upgrading restarts Gojira on the new version, which takes about a minute.
+          Your apps keep running, and your settings and data stay as they are. If this version needs anything else
+          from you, {% if g.offer.notes_url %}<a href="{{ g.offer.notes_url }}">its release notes</a>{% else %}its release notes{% endif %} say so.</div>
         <button type="submit">Upgrade to {{ g.offer.tag }}</button>
       </form>
     {% elif g.reason %}
@@ -40,8 +47,9 @@
     {% if g.previous and g.can_press %}
       <form method="post" action="/gojira/upgrade" class="row" style="align-items:flex-end;margin-top:8px">
         <input type="hidden" name="version" value="{{ g.previous.tag }}">
-        <div class="muted" style="flex:3">The press before this one left {{ g.previous.tag }} running.</div>
-        <button type="submit" style="background:#6b7280">Back to {{ g.previous.tag }}</button>
+        <div class="muted" style="flex:3">You upgraded to {{ g.running }} from {{ g.previous.tag }}.
+          If something's wrong since then, you can go back.</div>
+        <button type="submit" style="background:#6b7280">Go back to {{ g.previous.tag }}</button>
       </form>
     {% endif %}
   {% endif %}

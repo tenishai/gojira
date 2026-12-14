@@ -89,7 +89,7 @@
       </select>
       <p class="muted" style="margin:8px 0 0">One press: Gojira copies the release into this install's registry, writes the
         new <span class="mono">image:</span> line into <span class="mono">{{ v.app.repo_full_name }}</span> as itself, applies with the digest
-        pinned, waits for the roll and records who pressed; this card follows the press until it settles. The previous image stays a press away below.
+        pinned, waits for the roll and records who pressed; this card shows the upgrade until the new version runs. The previous image stays a press away below.
         {% for rel in r.newer if rel.notes_url %}{% if loop.first %}Notes: {% endif %}<a href="{{ rel.notes_url }}">{{ rel.tag }} ↗</a>{% if not loop.last %} · {% endif %}{% endfor %}</p>
       {% if r.data_mount %}
       <p style="margin:12px 0 0">{{ v.app.name }} keeps state on <span class="mono">{{ r.data_mount }}</span>. Before it rolls:</p>

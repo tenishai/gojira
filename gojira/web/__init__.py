@@ -134,9 +134,8 @@ def create_app(
             request.app.state.session_factory, request.app.state.config, request.app.state.clients,
             plan, identity_from(request),
         )
-        msg = (f"Upgrading Gojira to {plan.version}: the card follows the press, then the page reloads "
-               "(opened through a port-forward? start it again once the pod is replaced)")
-        return RedirectResponse(f"/clusters?notice={quote(msg)}", status_code=303)
+        # The card says what is happening (and what to do through a port-forward).
+        return RedirectResponse("/clusters", status_code=303)
 
     @app.post("/clusters/{cluster_id}/deploy-agent")
     def deploy_agent(cluster_id: int, request: Request, session: Session = Depends(get_session)):
@@ -375,8 +374,8 @@ def create_app(
             request.app.state.session_factory, app_id, image=plan.image, actor=identity_from(request),
             clients=request.app.state.clients, config=request.app.state.config, backup=answer,
         )
-        msg = f"Upgrading to {plan.tag}: the Running card follows the press until it settles"
-        return RedirectResponse(f"/apps/{app_id}?notice={quote(msg)}", status_code=303)
+        # The Running card says what is happening.
+        return RedirectResponse(f"/apps/{app_id}", status_code=303)
 
     @app.post("/apps/{app_id}/revert-pr")
     def revert_pr(
