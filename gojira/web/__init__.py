@@ -210,6 +210,8 @@ def create_app(
             {
                 "clusters": service.list_clusters(session),
                 "repos": service.list_repos(request.app.state.clients.github),
+                "github": request.app.state.clients.github.available,
+                "no_github": service.NO_GITHUB,
                 "classes": list(WORKLOAD_CLASSES),  # canonical order: web first
                 "env_names": request.app.state.config.defaults.environments,
                 "error": error,
@@ -232,6 +234,8 @@ def create_app(
             return RedirectResponse("/connect?error=pick+a+repo+or+paste+a+contract", status_code=303)
         if repo and contract:
             return RedirectResponse("/connect?error=a+repo+or+a+contract%2C+not+both", status_code=303)
+        if repo and not request.app.state.clients.github.available:
+            return RedirectResponse(f"/connect?error={quote(service.NO_GITHUB)}", status_code=303)
         if repo:
             existing = service.app_by_repo(session, repo)
             if existing:  # already connected — take them to it rather than 500 on the unique constraint
@@ -632,6 +636,8 @@ def create_app(
             if not body.workload_class and not read_app_class(body.contract):
                 return JSONResponse({"error": "the contract names no class: and none was given"}, status_code=422)
         else:
+            if not request.app.state.clients.github.available:
+                return JSONResponse({"error": service.NO_GITHUB}, status_code=422)
             if service.app_by_repo(session, body.repo_full_name):
                 return JSONResponse({"error": "repo already connected"}, status_code=409)
             if not service.repo_can_be_deployed(request.app.state.clients.github, body.repo_full_name):

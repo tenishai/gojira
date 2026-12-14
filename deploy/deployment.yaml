@@ -91,6 +91,9 @@ spec:
         - name: github-app
           secret:
             secretName: gojira-github-app
+            # No private_key on an install made without a GitHub App: the
+            # mount is empty and Gojira refuses repositories (bootstrap.sh).
+            optional: true
             items:
               - { key: private_key, path: github-app.pem }
         - name: data

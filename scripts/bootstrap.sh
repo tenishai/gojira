@@ -49,9 +49,15 @@ REGION="${REGION:-us-central1}"
 CLUSTER="${CLUSTER:-gojira-sandbox}"
 # NB: no apostrophes in :? messages — inside ${VAR:?...} a quote character
 # starts a quote context even within double quotes and eats the script.
-APP_ID="${GOJIRA_GITHUB_APP_ID:?set GOJIRA_GITHUB_APP_ID (the GitHub App numeric id)}"
-PEM="${GOJIRA_GITHUB_APP_PEM:?set GOJIRA_GITHUB_APP_PEM (path to the App private key .pem)}"
-[ -f "$PEM" ] || { echo "error: pem not found at $PEM" >&2; exit 1; }
+# The GitHub App: both or neither. Neither is an install with no GitHub org,
+# where every app is deployed from its contract (issue #198) and a repository
+# is refused with a sentence; set both on a later run to connect repositories.
+APP_ID="${GOJIRA_GITHUB_APP_ID:-}"
+PEM="${GOJIRA_GITHUB_APP_PEM:-}"
+if [ -n "$APP_ID$PEM" ]; then
+  [ -n "$APP_ID" ] && [ -n "$PEM" ] || { echo "error: set GOJIRA_GITHUB_APP_ID and GOJIRA_GITHUB_APP_PEM together, or neither (no GitHub App)" >&2; exit 1; }
+  [ -f "$PEM" ] || { echo "error: pem not found at $PEM" >&2; exit 1; }
+fi
 
 AR_PATH="${REGION}-docker.pkg.dev/${PROJECT}/gojira"
 GSA="gojira@${PROJECT}.iam.gserviceaccount.com"
@@ -135,12 +141,20 @@ kubectl create namespace gojira --dry-run=client -o yaml | kubectl apply -f -
 existing_key() { kubectl -n gojira get secret gojira-github-app -o jsonpath="{.data.$1}" 2>/dev/null | base64 -d || true; }
 WEBHOOK_SECRET="$(existing_key webhook_secret)"; WEBHOOK_SECRET="${WEBHOOK_SECRET:-$(openssl rand -hex 32)}"
 API_TOKEN="$(existing_key api_token)";           API_TOKEN="${API_TOKEN:-$(openssl rand -hex 32)}"
+if [ -z "$PEM" ] && [ -n "$(existing_key private_key)" ]; then
+  # A rerun from a gojira.env that lost its App lines would take the App away.
+  echo "error: this install has a GitHub App (its key is in the gojira-github-app Secret); set GOJIRA_GITHUB_APP_ID and GOJIRA_GITHUB_APP_PEM in gojira.env" >&2
+  exit 1
+fi
+# (the +-guard: macOS bash 3.2 calls an empty array unbound under set -u)
+KEY_ARG=(); [ -n "$PEM" ] && KEY_ARG=(--from-file=private_key="$PEM")
 kubectl -n gojira create secret generic gojira-github-app \
   --from-literal=app_id="$APP_ID" \
   --from-literal=webhook_secret="$WEBHOOK_SECRET" \
   --from-literal=api_token="$API_TOKEN" \
-  --from-file=private_key="$PEM" \
+  ${KEY_ARG[@]+"${KEY_ARG[@]}"} \
   --dry-run=client -o yaml | kubectl apply -f -
+[ -n "$APP_ID" ] || echo "no GitHub App: apps are deployed from their contracts; repositories are refused"
 
 # The optional knobs, handed to the pod as env; configmap.yaml's ${VAR:-default}
 # lines read them. Gojira's own allowlist only arms behind a front door — the

@@ -11,6 +11,7 @@
       <label>App name</label>
       <input name="name" placeholder="clips-api" required>
 
+      {% if github %}
       <label>Repo</label>
       <select name="repo_select">
         <option value="">— choose one of your repos —</option>
@@ -18,8 +19,11 @@
       </select>
       <label class="muted">…or enter manually (e.g. an org repo not listed above)</label>
       <input name="repo_manual" placeholder="owner/repo" autocomplete="off">
-      <details>
-        <summary class="muted">…or paste a contract instead of a repo: Gojira deploys the image it names itself</summary>
+      {% else %}
+      <p class="muted">{{ no_github }}.</p>
+      {% endif %}
+      <details{% if not github %} open{% endif %}>
+        <summary class="muted">{% if github %}…or paste a contract instead of a repo: Gojira deploys the image it names itself{% else %}The contract: Gojira deploys the image it names itself{% endif %}</summary>
         <p class="muted">No repository, no setup PR, no Actions run. The contract must carry
           <span class="mono">image:</span> (a published image); the class below is used when it names none.</p>
         <textarea name="contract" rows="12" class="mono" spellcheck="false" placeholder="app: hello
