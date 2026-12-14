@@ -6,6 +6,8 @@ All notable changes to Gojira are documented here. The format loosely follows
 
 ## [Unreleased]
 
+## [v1.9.0] - 2026-12-14
+
 ### Added
 
 - **An install without a GitHub App.** Leave `GOJIRA_GITHUB_APP_ID` and
