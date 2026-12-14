@@ -18,6 +18,17 @@ All notable changes to Gojira are documented here. The format loosely follows
   A rerun that drops the two lines from an install that has an App stops
   before touching its Secret. This is Gojira's half of trying the stack
   without GitHub.
+### Fixed
+
+- **The upgrade card says when Gojira is away, and lands on a clean page.**
+  The roll replaces the pod that answers the card's polls. Through a
+  `kubectl port-forward` the forward ends with the old pod, so the page that
+  said it would reload waited in silence (the first press by a person, on the
+  stranger cluster, 2026-12-13). A failed poll now shows a sentence: replacing
+  the pod takes about a minute, and a port-forward has to be started again.
+  Once a press settles, Gojira's card and an app's Running card send the
+  browser to the plain page instead of reloading the press's address, whose
+  notice still said "Upgrading to …".
 
 ## [v1.8.2] - 2026-12-13
 
