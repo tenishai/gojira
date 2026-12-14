@@ -23,10 +23,10 @@
     </div>
   {% else %}
     {% if g.done %}
-      <div class="ok" style="margin-bottom:8px">Upgraded to {{ g.done.to }} by {{ g.done.actor }},
+      <div class="ok news" style="margin-bottom:8px">Upgraded to {{ g.done.to }} by {{ g.done.actor }},
         {% if g.done.minutes %}{{ g.done.minutes }} min ago{% else %}just now{% endif %}.</div>
     {% elif g.failed %}
-      <div class="err" style="margin-bottom:8px">The upgrade to {{ g.failed.to }} didn't finish: {{ g.failed.error }}.
+      <div class="err news" style="margin-bottom:8px">The upgrade to {{ g.failed.to }} didn't finish: {{ g.failed.error }}.
         Nothing was changed.</div>
     {% endif %}
     <div><strong>Gojira {{ g.running or "(version unknown)" }}.</strong>
