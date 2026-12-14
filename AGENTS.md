@@ -49,6 +49,17 @@ python3 scripts/check_arch_cards.py
 
 It fails when an anchored file has changed without its card, or when a card and the index disagree.
 
+## Words in the UI
+
+A page is read by someone who has never talked to us. Our workshop words (press,
+roll, pod, pin, contract, room, settle, knob, front door) are fine in code, commits
+and design notes, never in what a page says. Test each sentence: could a stranger
+do the task by reading it? A page says what the person's thing is doing, how long
+it takes, and how it ended (done, or what went wrong and what changed). Commands
+to type stay exact, in `mono`. Before a UI change is reviewed, look at the
+rendered page (`agent-browser` screenshot) and have a reader who knows nothing
+(a local model, given only the screenshot and one task) try it.
+
 ## Rules
 
 - Sign off every commit: `git commit -s` (see [CONTRIBUTING.md](CONTRIBUTING.md)).

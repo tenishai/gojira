@@ -41,6 +41,7 @@ VERSION_KEY = "GOJIRA_VERSION"
 
 EVENTS = ("gojira.upgrade_started", "gojira.upgrade", "gojira.upgrade_failed")
 SILENT_MINUTES = 20
+DONE_MINUTES = 60      # how long the card says an upgrade finished
 
 
 @dataclass
@@ -61,6 +62,8 @@ class GojiraView:
     offer: Release | None = None      # the newest, when it is above what runs
     previous: Release | None = None   # what the last upgrade replaced, when still published
     in_flight: dict | None = None     # a press this page is waiting on
+    done: dict | None = None          # the upgrade onto what runs now, while it is recent news
+    failed: dict | None = None        # the last press, when it stopped before the roll
     can_press: bool = False           # this process can patch its own Deployment
     reason: str = ""                  # why nothing is offered
     error: str = ""                   # the releases could not be listed, and why
@@ -82,16 +85,34 @@ def _events(session: Session) -> list[Event]:
     ))
 
 
+def _minutes(e: Event) -> int:
+    at = e.created_at
+    return int((datetime.now(UTC) - at.replace(tzinfo=UTC)).total_seconds() // 60) if at else 0
+
+
 def in_flight(events: list[Event]) -> dict | None:
     """The press nothing has settled yet, newest first, or None."""
     for e in events:
         if e.type != "gojira.upgrade_started":
             return None
-        started = e.created_at
-        minutes = int((datetime.now(UTC) - started.replace(tzinfo=UTC)).total_seconds() // 60) if started else 0
-        return {**json.loads(e.payload_json or "{}"), "at": str(started), "minutes": minutes,
+        minutes = _minutes(e)
+        return {**json.loads(e.payload_json or "{}"), "at": str(e.created_at), "minutes": minutes,
                 "silent": minutes >= SILENT_MINUTES}
     return None
+
+
+def outcome(events: list[Event], running: str) -> tuple[dict | None, dict | None]:
+    """How the last press ended, for the person who pressed: (done, failed).
+    done = it landed on what runs now, within DONE_MINUTES; failed = it stopped."""
+    last = events[0] if events else None
+    if last is None or last.type == "gojira.upgrade_started":
+        return None, None
+    payload = {**json.loads(last.payload_json or "{}"), "minutes": _minutes(last)}
+    if last.type == "gojira.upgrade_failed":
+        return None, payload
+    if payload.get("to") == running and payload["minutes"] < DONE_MINUTES:
+        return payload, None
+    return None, None
 
 
 def _published(config: Config, clients: ProvisionClients) -> list[Release]:
@@ -105,29 +126,31 @@ def gojira_view(session: Session, config: Config, clients: ProvisionClients) -> 
     view = GojiraView(running=config.version, releases=config.releases)
     events = _events(session)
     view.in_flight = in_flight(events)
+    view.done, view.failed = outcome(events, config.version)
     view.can_press = clients.own_cluster is not None and bool(view.running)
     try:
         published = _published(config, clients)
     except Exception as exc:
-        view.error = f"could not list {config.releases}: {str(exc)[:200]}"
+        view.error = f"Couldn't check for new versions at {config.releases}: {str(exc)[:200]}"
         return view
     by_tag = {r.tag: r for r in published}
     view.newest = published[0] if published else None
     if not view.running:
-        view.reason = ("this install was made by hand (no GOJIRA_VERSION in gojira-install): "
-                       "the version is unknown and nothing is offered")
+        view.reason = ("Gojira can't tell which version it is running (it was installed by hand, "
+                       "without make install), so it can't offer an upgrade.")
     elif clients.own_cluster is None:
-        view.reason = "Gojira is not running in a cluster it can patch; `make install` is its upgrade here"
+        view.reason = ("Upgrading from this page works when Gojira runs in a cluster. "
+                       "Here, upgrade with `make install` from a checkout of the new version.")
     elif view.newest is None:
-        view.reason = f"no release is published at {config.releases} yet"
+        view.reason = f"No versions of Gojira are published at {config.releases} yet."
     else:
         floor = version_key(view.running)
         if view.newest.tag != view.running and (floor is None or (version_key(view.newest.tag) or ()) > floor):
             view.offer = view.newest
         elif view.newest.tag == view.running:
-            view.reason = f"{view.running} is the newest release"
+            view.reason = "You're on the newest version."
         else:
-            view.reason = f"{view.running} is above the newest published release, {view.newest.tag}"
+            view.reason = f"This version is newer than the newest published one ({view.newest.tag})."
     # The version the last upgrade onto what runs now replaced: the way back.
     for e in events:
         if e.type != "gojira.upgrade":
@@ -149,7 +172,7 @@ def plan(session: Session, config: Config, clients: ProvisionClients, version: s
     if clients.own_cluster is None:
         raise ValueError("Gojira is not running in a cluster it can patch; run `make install` from a checkout at the release")
     if in_flight(_events(session)) is not None:
-        raise ValueError("an upgrade is already in flight; the card follows it")
+        raise ValueError("an upgrade is already running; wait for it to finish")
     try:
         published = {r.tag: r for r in _published(config, clients)}
     except Exception as exc:

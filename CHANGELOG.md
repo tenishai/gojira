@@ -6,6 +6,19 @@ All notable changes to Gojira are documented here. The format loosely follows
 
 ## [Unreleased]
 
+### Fixed
+
+- **Gojira's upgrade card speaks plainly.** The card said "rolls the pod",
+  "the front door", "the knobs" and "the press before this one"; a newcomer
+  could not read it (Shaz, on the dev Clusters page, 2026-12-14). It now says
+  what upgrading does and how long it takes, that apps keep running and
+  settings stay, and offers "Go back" by saying where you came from. It also
+  says how the last upgrade ended: "Upgraded to v1.9.0 by …" for an hour after,
+  or "The upgrade to v1.9.0 didn't finish: … Nothing was changed." when it
+  stopped (a failure was recorded but never shown). The line above the card
+  that repeated it in workshop words is gone, here and on an app's page.
+  AGENTS.md gains "Words in the UI"; a test keeps those words off the card.
+
 ## [v1.9.0] - 2026-12-14
 
 ### Added
@@ -20,6 +33,7 @@ All notable changes to Gojira are documented here. The format loosely follows
   A rerun that drops the two lines from an install that has an App stops
   before touching its Secret. This is Gojira's half of trying the stack
   without GitHub.
+
 ### Fixed
 
 - **The upgrade card says when Gojira is away, and lands on a clean page.**
