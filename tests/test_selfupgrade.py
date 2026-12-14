@@ -225,7 +225,7 @@ def test_the_card_says_what_runs_and_offers_the_newest(session_factory):
     assert card.status_code == 200
     assert "Gojira v1.6.2</strong> runs here" in card.text and "v1.7.0</a> is the newest release" in card.text
     assert 'name="version" value="v1.7.0"' in card.text and "Upgrade to v1.7.0" in card.text
-    assert "HX-Refresh" not in card.headers
+    assert "HX-Redirect" not in card.headers
 
 
 def test_the_card_offers_nothing_outside_a_cluster(session_factory):
@@ -242,7 +242,8 @@ def test_the_press_answers_at_once_and_the_card_follows_then_the_page_reloads(se
     assert own.resources[("gojira", "configmap", "gojira-install")]["data"]["GOJIRA_VERSION"] == "v1.7.0"
     # settled: the polling card asks the page to reload
     card = web.get("/gojira/card?poll=1")
-    assert card.headers.get("HX-Refresh") == "true"
+    assert card.headers.get("HX-Redirect") == "/clusters", "a plain page: the press's ?notice= said Upgrading"
+    assert "HX-Refresh" not in card.headers
 
 
 def test_a_refused_press_comes_back_on_the_clusters_page(session_factory):
@@ -256,7 +257,22 @@ def test_the_card_polls_while_a_press_is_in_flight(session_factory):
         s.commit()
     card = _web(session_factory, _clients()).get("/gojira/card?poll=1")
     assert 'hx-get="/gojira/card?poll=1"' in card.text and "Upgrading Gojira v1.6.2 → v1.7.0" in card.text
-    assert "HX-Refresh" not in card.headers
+    assert "HX-Redirect" not in card.headers
+
+
+def test_the_polling_card_says_when_no_gojira_answers(session_factory):
+    """The roll replaces the pod answering the polls; through a port-forward
+    the forward ends with it and the page waited in silence (stranger1,
+    2026-12-13). A failed poll shows a sentence that names the fix."""
+    settled = _web(session_factory, _clients()).get("/gojira/card").text
+    assert "away" not in settled and "hx-on" not in settled
+    with session_factory() as s:
+        s.add(Event(type="gojira.upgrade_started", payload_json=json.dumps({"from": "v1.6.2", "to": "v1.7.0", "actor": "a"})))
+        s.commit()
+    card = _web(session_factory, _clients()).get("/gojira/card?poll=1").text
+    for event in ("send-error", "response-error"):
+        assert f"hx-on::{event}=\"this.querySelector('.away').hidden = false\"" in card
+    assert '<div class="away err" hidden>' in card and "port-forward" in card
 
 
 def test_the_api_carries_the_card_for_the_stack_ui(session_factory):
