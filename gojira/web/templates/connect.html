@@ -1,59 +1,79 @@
 {% extends "base.html" %}
-{% block title %}Connect repo · Gojira{% endblock %}
+{% block title %}Add an app · Gojira{% endblock %}
 {% block content %}
-  <h1>Connect a repo</h1>
-  {% if error %}<div class="card err">{{ error }}</div>{% endif %}
+  <h1>Add an app</h1>
+  {% if error %}<div class="card err news">{{ error }}</div>{% endif %}
   {% if not clusters %}
-  <div class="card muted">Register at least one <a href="/clusters">cluster</a> first.</div>
+  <div class="card muted">Gojira deploys apps to clusters, and none is added yet. <a href="/clusters">Add a cluster</a> first.</div>
   {% else %}
+  {# Two sources, one shown at a time without script: the radio before them
+     decides which (the server ignores the other's fields). #}
+  <style>
+    form.add:has(#from-image:checked) .from-repo,
+    form.add:has(#from-repo:checked) .from-image { display:none; }
+  </style>
   <div class="card">
-    <form class="stack" method="post" action="/connect">
+    <form class="stack add" method="post" action="/connect">
       <label>App name</label>
-      <input name="name" placeholder="clips-api" required>
+      <input name="name" placeholder="e.g. clips-api" required>
+      <p class="muted" style="font-size:13px;margin:4px 0 0">Lowercase letters, numbers and dashes; it also names the app's space on each cluster.</p>
 
-      {% if github %}
-      <label>Repo</label>
-      <select name="repo_select">
-        <option value="">— choose one of your repos —</option>
-        {% for r in repos %}<option value="{{ r }}">{{ r }}</option>{% endfor %}
-      </select>
-      <label class="muted">…or enter manually (e.g. an org repo not listed above)</label>
-      <input name="repo_manual" placeholder="owner/repo" autocomplete="off">
-      {% else %}
-      <p class="muted">{{ no_github }}.</p>
-      {% endif %}
-      <details{% if not github %} open{% endif %}>
-        <summary class="muted">{% if github %}…or paste a contract instead of a repo: Gojira deploys the image it names itself{% else %}The contract: Gojira deploys the image it names itself{% endif %}</summary>
-        <p class="muted">No repository, no setup PR, no Actions run. The contract must carry
-          <span class="mono">image:</span> (a published image); the class below is used when it names none.</p>
-        <textarea name="contract" rows="12" class="mono" spellcheck="false" placeholder="app: hello
-class: web
+      <label>Where does it come from?</label>
+      <label class="choice"><input type="radio" name="source" value="repo" id="from-repo"{% if github %} checked{% else %} disabled{% endif %}>
+        <span><strong>A GitHub repository</strong>: Gojira sets up deploys, and every push to its default branch deploys it.</span></label>
+      <label class="choice"><input type="radio" name="source" value="image" id="from-image"{% if not github %} checked{% endif %}>
+        <span><strong>A published image</strong>: paste its settings; no repository needed.</span></label>
+
+      <div class="from-repo">
+        {% if github %}
+        <label>Repository</label>
+        <select name="repo_select">
+          <option value="">Choose one…</option>
+          {% for r in repos %}<option value="{{ r }}">{{ r }}</option>{% endfor %}
+        </select>
+        <label>…or type one that isn't listed</label>
+        <input name="repo_manual" placeholder="e.g. acme/clips-api" autocomplete="off">
+        {% else %}
+        <p class="muted">This Gojira isn't connected to GitHub, so apps are added from a published image. To add
+          apps from repositories, install Gojira again with a GitHub App (the install guide says how).</p>
+        {% endif %}
+      </div>
+
+      <div class="from-image">
+        <label>Its settings (<span class="mono">gojira.yaml</span>)</label>
+        <textarea name="contract" rows="9" class="mono" spellcheck="false" placeholder="app: hello
 image: ghcr.io/example/hello:v1.0.0
 releases: ghcr.io/example/hello
 health: /health
 port: 8080"></textarea>
-      </details>
+        <p class="muted" style="font-size:13px;margin:4px 0 0"><span class="mono">image:</span> is required: the published
+          image to run. <span class="mono">releases:</span> is where new versions appear, so the app's page can offer upgrades.</p>
+      </div>
 
-      <label>Workload class</label>
-      <select name="workload_class">
-        {% for c in classes %}<option value="{{ c }}">{{ c }}</option>{% endfor %}
-      </select>
+      <label>What kind of app is it?</label>
+      {% for c in classes %}
+      <label class="choice"><input type="radio" name="workload_class" value="{{ c }}"{% if loop.first %} checked{% endif %}>
+        <span><strong>{{ words.classes.get(c, c) }}</strong>{% if words.class_help.get(c) %}: {{ words.class_help[c] }}{% endif %}</span></label>
+      {% endfor %}
 
-      <h2>Environments</h2>
-      <p class="muted">Map each environment to a cluster + namespace. Leave a cluster unset to skip that environment.</p>
+      <h2>Where it runs</h2>
+      <p class="muted" style="margin-top:0">Choose a cluster for each environment it should run in, and leave the
+        others on “Don't deploy here”.</p>
       {% for env in env_names %}
       <div class="row">
         <div>
-          <label>{{ env }} — cluster</label>
+          <label>{{ env }}: cluster</label>
           <select name="cluster_{{ env }}">
-            <option value="">— skip —</option>
+            <option value="">Don't deploy here</option>
             {% for c in clusters %}<option value="{{ c.id }}">{{ c.name }} ({{ c.gcp_project }})</option>{% endfor %}
           </select>
         </div>
-        <div><label>{{ env }} — namespace</label><input name="namespace_{{ env }}" placeholder="defaults to app name"></div>
+        <div><label>{{ env }}: namespace, its space on the cluster (optional)</label><input name="namespace_{{ env }}" placeholder="same as the app name"></div>
       </div>
       {% endfor %}
-      <button type="submit">Connect & provision</button>
+      <p style="margin:18px 0 0">Next you'll see its setup as it happens. From a repository, Gojira first opens a
+        pull request there for you to review and merge; the app deploys once it's merged.</p>
+      <button type="submit">Add app</button>
     </form>
   </div>
   {% endif %}

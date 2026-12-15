@@ -12,7 +12,7 @@ gh repo create <your-org>/hello-app --private --source=. --push
 
 # 2. install your Gojira GitHub App on it (docs/github-app-setup.md §3)
 
-# 3. in the Gojira UI: Connect repo → <your-org>/hello-app, class `web`,
+# 3. in the Gojira UI: Add an app → A GitHub repository → <your-org>/hello-app, "Website or API",
 #    environments dev → merge the setup PR it opens → it deploys.
 ```
 

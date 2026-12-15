@@ -137,7 +137,7 @@ def test_register_cluster_via_form(client):
 
 
 def test_connect_requires_cluster(client):
-    assert "Register at least one" in client.get("/connect").text
+    assert "Add a cluster</a> first" in client.get("/connect").text
 
 
 def test_connect_lists_repos_from_github(client, session_factory):

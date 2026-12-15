@@ -150,7 +150,7 @@ App is not installed on.
 
 ## 6. Connect it
 
-**Connect repo** →
+**Add an app** → **A GitHub repository** →
 
 | Field | Value |
 |---|---|
@@ -259,8 +259,8 @@ Someone patches production by hand at 3 a.m.:
 kubectl -n hello set resources deploy/hello-app --requests=cpu=750m --limits=cpu=1500m
 ```
 
-App page → **Drift** → **Scan now**. You get findings (`requests.cpu`: git
-250, cluster 750, in millicores; `limits.cpu`: 500, 1500) and a **capture PR**
+App page → **Changes made outside Gojira** → **Check now**. You get findings (`requests.cpu`: git
+250, cluster 750, in millicores; `limits.cpu`: 500, 1500) and a capture PR (**pull request to match** on the page)
 that writes the live values into the environment's overlay. Merging it makes
 git match the cluster. Gojira records what happened; it does not revert it.
 With `GOJIRA_DRIFT_ENABLED=true` the same sweep runs every 15 minutes.
@@ -340,10 +340,10 @@ sets storage limits itself. The capture PR records them too.
   your registry by digest, applies the result and waits for the roll. No
   deploy repository, no setup PR, no Actions run, no CI identity. The page's
   picker and `POST /api/v1/apps/{id}/image` work as above, with the pin
-  landing in the stored contract; **Apply a new contract** on the page (or
+  landing in the stored contract; **Save settings** under the page's Settings (or
   `PUT /api/v1/apps/{id}/contract`) stores new words and provisions again.
   The receipts are the page's events (`app.deployed`, `app.upgraded`). What
-  such an app does not have: Redeploy (Provision again is its twin), a
+  such an app does not have: Deploy again (Run setup again is its twin), a
   rollback to a commit, a revert pull request, a release tag, and drift
   capture (a later increment gives it a Converge press). Everything the
   contract knows applies: `identity:`, `cluster_roles`, `namespace_labels`,
@@ -419,7 +419,7 @@ with the bearer token.
 To try Gojira with no GitHub organization, leave `GOJIRA_GITHUB_APP_ID` and
 `GOJIRA_GITHUB_APP_PEM` out of `gojira.env` (both, not one) and run
 `make install`. Every app is then deployed from its contract: paste it on the
-Connect page, or `POST /api/v1/apps` with `contract` (and `base_files` for any
+Add an app page (**A published image**), or `POST /api/v1/apps` with `contract` (and `base_files` for any
 `k8s/base` file the app brings). The contract names a published `image:`;
 Gojira copies it into the install's registry by digest, applies, and an
 upgrade is a press on the app's page. No repository, setup PR or Actions run.
@@ -592,7 +592,7 @@ knew about), and the files the setup PR added to your repos (`gojira.yaml`,
 Gojira restores the pool instead of creating it. A repo that still holds
 Gojira's files gets a small refresh PR instead of the full setup PR, or no
 PR at all when nothing changed. In that case the app reads `active` with
-nothing running, because no merge started a deploy: press **Redeploy** on
+nothing running, because no merge started a deploy: press **Deploy again** on
 the app page.
 
 If the project was made for this, `gcloud projects delete <project>` is the
@@ -612,8 +612,8 @@ shortest uninstall there is.
 | Registration with access internal: cluster unreachable | Gojira is not inside the cluster's network, or the private endpoint's authorized networks exclude it | Run Gojira on the cluster (or a peered network), or register with access dns |
 | Connect: `has no Dockerfile and its gojira.yaml names no image:`, or the repo is not listed | Neither a `Dockerfile` nor an `image:` contract on the default branch, or the App is not installed on that repo | Add one, or [github-app-setup.md](github-app-setup.md) §3 |
 | `/api/v1/...`: `404 Not Found` on a route this page names | The running image is older than your checkout | `make install` |
-| App is `active` but its namespace is empty | Connected a repo that already held Gojira's files; nothing was merged, so nothing deployed | **Redeploy** on the app page |
-| Redeploy: `403 Resource not accessible by integration` | The GitHub App has Actions: Read | Set Actions to Read & write on the App, accept the change on the installation ([github-app-setup.md](github-app-setup.md) §1) |
+| App is `active` but its namespace is empty | Connected a repo that already held Gojira's files; nothing was merged, so nothing deployed | **Deploy again** on the app page |
+| Deploy again: `403 Resource not accessible by integration` | The GitHub App has Actions: Read | Set Actions to Read & write on the App, accept the change on the installation ([github-app-setup.md](github-app-setup.md) §1) |
 | Provision: `the GitHub App cannot manage Actions variables` | The App lacks the Variables permission; the generated workflows read the install's registry, identity and cluster from repository variables Gojira sets | Set Variables to Read & write on the App, accept the change on the installation, press **Provision** again |
 | Provision: `this install does not grant roles/...` | The contract's `identity.gcp_roles` names a role outside `GOJIRA_GRANTABLE_ROLES` | Add it to the allowlist and `make install`, or take it out of the contract — a reviewer's decision either way |
 | Provision: `k8s/base/... holds a ClusterRole` | The app's base carries a cluster-scoped object the deploy identity cannot create | Move it out of `k8s/base`; apply the ClusterRole yourself and name it in `cluster_roles:` |

@@ -2,36 +2,43 @@
 {% block title %}Clusters · Gojira{% endblock %}
 {% block content %}
   <h1>Clusters</h1>
-  {% if error %}<div class="card err">{{ error }}</div>{% endif %}
+  {% if error %}<div class="card err news">{{ error }}</div>{% endif %}
   {% if notice %}<div class="card" style="border-color:#fcd34d;background:#fffbeb">{{ notice }}</div>{% endif %}
   <div id="gojira" hx-get="/gojira/card" hx-trigger="load" hx-swap="outerHTML">
-    <div class="card muted">Gojira {{ gojira_version }} runs here — reading the releases…</div>
+    <div class="card muted">Gojira {{ gojira_version }}: checking for a newer version…</div>
   </div>
   {% if clusters %}
   <table>
-    <thead><tr><th>Name</th><th>Project</th><th>Location</th><th>GKE cluster</th><th>Artifact Registry</th><th>Control plane</th><th>Sizing agent</th></tr></thead>
+    <thead><tr><th>Cluster</th><th>Images stored in</th><th>Reached by</th><th>Resource tracking</th></tr></thead>
     <tbody>
       {% for c in clusters %}
       <tr>
-        <td>{{ c.name }}</td><td class="mono">{{ c.gcp_project }}</td><td>{{ c.location }}</td>
-        <td class="mono">{{ c.gke_cluster }}</td><td class="mono">{{ c.ar_repo }}</td>
+        <td>{{ c.name }}<small>{{ c.gke_cluster }} · {{ c.gcp_project }} · {{ c.location }}</small></td>
+        <td class="mono" style="overflow-wrap:anywhere">{{ c.ar_repo }}</td>
         <td>
-          <form method="post" action="/clusters/{{ c.id }}/access" class="row">
-            <select name="access">
-              <option value="dns" {% if c.access == 'dns' %}selected{% endif %}>DNS endpoint</option>
-              <option value="internal" {% if c.access == 'internal' %}selected{% endif %}>internal IP</option>
-            </select>
-            <button type="submit">Save</button>
-          </form>
+          {{ words.access.get(c.access, c.access) }}
+          <details>
+            <summary style="font-size:13px">Change</summary>
+            <form method="post" action="/clusters/{{ c.id }}/access">
+              <select name="access" style="width:auto">
+                {% for value, label in words.access.items() %}
+                <option value="{{ value }}" {% if c.access == value %}selected{% endif %}>{{ label }}</option>
+                {% endfor %}
+              </select>
+              <button type="submit" style="margin:6px 0 0;padding:4px 12px">Save</button>
+            </form>
+          </details>
         </td>
         <td>
           {% set tok = agents.get(c.id) %}
           <form method="post" action="/clusters/{{ c.id }}/deploy-agent">
             {% if tok %}
-              <div class="muted">token minted {{ tok.created_at.strftime('%Y-%m-%d %H:%M') }}</div>
-              <button type="submit">Redeploy · rotate token</button>
+              On<small>since {{ tok.created_at.strftime('%Y-%m-%d') }}</small>
+              <button type="submit" style="margin:6px 0 0;padding:4px 12px;background:#6b7280"
+                      title="Installs the tracker again with a new key; the old key stops working">Reinstall</button>
             {% else %}
-              <button type="submit">Deploy agent</button>
+              Off<small>not measuring</small>
+              <button type="submit" style="margin:6px 0 0;padding:4px 12px">Turn on</button>
             {% endif %}
           </form>
         </td>
@@ -39,29 +46,34 @@
       {% endfor %}
     </tbody>
   </table>
+  <p class="muted" style="font-size:13px">Resource tracking measures how much memory and CPU each app uses, so
+    Gojira can suggest better sizes on the app's page.</p>
   {% else %}
-  <div class="card muted">No clusters registered yet.</div>
+  <div class="card muted">No clusters yet. Add one below; apps run on the clusters you add here.</div>
   {% endif %}
 
-  <h2>Register a cluster</h2>
+  <h2>Add a cluster</h2>
   <div class="card">
+    <p class="muted" style="margin-top:0">A Kubernetes cluster on Google Cloud (GKE) that Gojira can deploy apps to.
+      Gojira checks it can reach the cluster before adding it.</p>
     <form class="stack" method="post" action="/clusters">
       <div class="row">
-        <div><label>Name</label><input name="name" placeholder="dev" required></div>
-        <div><label>GCP project</label><input name="gcp_project" placeholder="my-project" required></div>
+        <div><label>Name in Gojira</label><input name="name" placeholder="e.g. dev" required></div>
+        <div><label>Google Cloud project</label><input name="gcp_project" placeholder="e.g. my-project" required></div>
       </div>
       <div class="row">
-        <div><label>Location</label><input name="location" placeholder="us-central1" required></div>
-        <div><label>GKE cluster</label><input name="gke_cluster" placeholder="dev-gke" required></div>
+        <div><label>Location (region or zone)</label><input name="location" placeholder="e.g. us-central1" required></div>
+        <div><label>Cluster name in Google Cloud</label><input name="gke_cluster" placeholder="e.g. dev-gke" required></div>
       </div>
-      <label>Artifact Registry repo <span class="muted">(optional — defaults to &lt;location&gt;-docker.pkg.dev/&lt;project&gt;/apps)</span></label>
-      <input name="ar_repo" placeholder="us-central1-docker.pkg.dev/my-project/apps">
-      <label>Control plane <span class="muted">(how Gojira and the generated CI reach it)</span></label>
-      <select name="access">
-        <option value="dns" selected>DNS endpoint — IAM-authenticated, reachable from anywhere; enabled on the cluster if off</option>
-        <option value="internal">internal IP — for runners and operators inside the cluster's network; the DNS endpoint stays closed</option>
-      </select>
-      <button type="submit">Register & validate</button>
+      <label>Where to store app images <span class="muted">(optional; by default, a repository called
+        <span class="mono">apps</span> in the same project and location)</span></label>
+      <input name="ar_repo" placeholder="e.g. us-central1-docker.pkg.dev/my-project/apps">
+      <label>How Gojira reaches it</label>
+      {% for value, label in words.access.items() %}
+      <label class="choice"><input type="radio" name="access" value="{{ value }}" {% if loop.first %}checked{% endif %}>
+        <span><strong>{{ label }}</strong>: {{ words.access_help[value] }}</span></label>
+      {% endfor %}
+      <button type="submit">Add cluster</button>
     </form>
   </div>
 {% endblock %}

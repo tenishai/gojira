@@ -252,7 +252,7 @@ def test_the_api_refuses_a_contract_it_cannot_deploy(session_factory, clients, b
 def test_the_connect_page_takes_a_pasted_contract(session_factory, clients):
     cid = _cluster(session_factory)
     client = TestClient(create_app(session_factory, clients=clients))
-    assert "paste a contract" in client.get("/connect").text
+    assert "A published image" in client.get("/connect").text
     r = client.post("/connect", data={"name": "hello", "contract": CONTRACT, "workload_class": "web",
                                      "cluster_dev": str(cid)}, follow_redirects=False)
     assert r.status_code == 303 and r.headers["location"].startswith("/apps/")
@@ -434,10 +434,11 @@ def test_an_install_without_a_github_app_takes_contracts_and_refuses_repositorie
     client = TestClient(create_app(session_factory, clients=clients))
     page = client.get("/connect").text
     assert 'name="repo_select"' not in page and 'name="repo_manual"' not in page
-    assert "this install has no GitHub App" in page and "<details open>" in page
+    assert "isn't connected to GitHub" in page and 'value="image" id="from-image" checked' in page
+    assert 'value="repo" id="from-repo" disabled' in page
     r = client.post("/connect", data={"name": "x", "repo_manual": "acme/x", "workload_class": "web",
                                      "cluster_dev": str(cid)}, follow_redirects=False)
-    assert r.status_code == 303 and "no%20GitHub%20App" in r.headers["location"]
+    assert r.status_code == 303 and "connected%20to%20GitHub" in r.headers["location"]
     r = client.post("/api/v1/apps", json={"name": "x", "repo_full_name": "acme/x", "workload_class": "web",
                                          "environments": [{"name": "dev", "cluster": "dev"}]})
     assert r.status_code == 422 and r.json()["error"] == NO_GITHUB

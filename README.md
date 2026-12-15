@@ -128,8 +128,8 @@ uv sync --locked                        # the pinned dependency set, into .venv
 uv run python -m gojira.web            # UI on http://localhost:8080
 ```
 
-Then in the UI: **Clusters** → register your GKE cluster (registration probes
-connectivity before accepting) → **Connect repo** → pick a repo with a
+Then in the UI: **Clusters** → **Add a cluster** (Gojira checks it can reach
+the cluster before adding it) → **Add an app** → **A GitHub repository** → pick a repo with a
 `Dockerfile` at its root (or a `gojira.yaml` whose `image:` names a published
 image), choose a class and environments → merge the setup PR it opens → push
 to main. Your app deploys.
@@ -190,7 +190,7 @@ curl -X POST http://<gojira>/api/v1/usage \
 See [`tests/fixtures/usage_profile.json`](https://github.com/tenishai/gojira/blob/main/tests/fixtures/usage_profile.json)
 for the exact contract. Anything that can compute a p95 can feed the loop.
 Our own producer, gojira-sizing-agent, is a separate repo that isn't
-published yet; Gojira deploys it from the Clusters page ("Deploy agent":
+published yet; Gojira deploys it from the Clusters page (Resource tracking → "Turn on":
 mints the cluster token, applies RBAC + CronJob, grants metrics access, runs
 a first sweep) when `sizing.agent_image` names a build of it. Without one,
 that button stays off and everything else works.
