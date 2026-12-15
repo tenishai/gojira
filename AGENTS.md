@@ -59,6 +59,9 @@ it takes, and how it ended (done, or what went wrong and what changed). Commands
 to type stay exact, in `mono`. Before a UI change is reviewed, look at the
 rendered page (`agent-browser` screenshot) and have a reader who knows nothing
 (a local model, given only the screenshot and one task) try it.
+Gojira's own names (a step, a status, a workload class, an image reference)
+become English in one place, `gojira/web/words.py`; a new step needs its
+sentence there (a test says so).
 
 ## Rules
 

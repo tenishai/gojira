@@ -72,10 +72,10 @@ def client(session_factory):
 def test_panel_renders_evidence_and_recommendation(client, seeded):
     r = client.get(f"/apps/{seeded}")
     assert r.status_code == 200
-    assert "Sizing" in r.text
+    assert "Resource use" in r.text
     assert "760m" in r.text                    # observed p95
     assert "250m → 800m" in r.text             # proposed request move
-    assert "Open sizing PR" in r.text          # rec is open → button shows
+    assert "Open a pull request with these sizes" in r.text          # rec is open → button shows
 
 
 def test_button_opens_pr_and_panel_links_it(client, seeded, session_factory):
@@ -88,8 +88,8 @@ def test_button_opens_pr_and_panel_links_it(client, seeded, session_factory):
         assert rec.pr_url and "/pull/" in rec.pr_url
 
     page = client.get(f"/apps/{seeded}").text
-    assert "sizing PR" in page and rec.pr_url in page
-    assert "Open sizing PR" not in page        # button gone once PR exists
+    assert "pull request" in page and rec.pr_url in page
+    assert "Open a pull request with these sizes" not in page        # button gone once PR exists
 
 
 def test_open_pr_for_unknown_env_is_graceful(client, seeded):

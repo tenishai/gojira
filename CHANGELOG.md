@@ -6,6 +6,20 @@ All notable changes to Gojira are documented here. The format loosely follows
 
 ## [Unreleased]
 
+### Changed
+
+- **An app's page leads with what a person comes to do.** It opens with the
+  app's health beside its name (Running, 1 of 2 running, Not running, Couldn't
+  check: what the cluster says, where it said "active" for any app whose setup
+  had finished), then its version with the upgrade (named by version, not by
+  image digest), where it runs, and its history with "Go back to v…". Setup,
+  settings, changes made outside Gojira and resource use follow, with their
+  detail folded. Setup steps read as sentences ("Create its space on the
+  cluster", not `ensure_namespace`), and every label on the page is in
+  everyday words: "Run setup again" for "Provision again", "Settings" for
+  "Contract", "Changes made outside Gojira" for "Drift". Nothing a button does
+  has changed. The words live in `gojira/web/words.py`.
+
 ### Fixed
 
 - **Gojira's upgrade card speaks plainly.** The card said "rolls the pod",
