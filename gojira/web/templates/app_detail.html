@@ -1,224 +1,236 @@
 {% extends "base.html" %}
 {% block title %}{{ v.app.name }} · Gojira{% endblock %}
 {% block content %}
-  <h1>{{ v.app.name }} <span class="badge b-{{ v.app.status }}">{{ v.app.status }}</span></h1>
-  <p class="muted mono">{% if v.app.has_repo %}{{ v.app.repo_full_name }}{% else %}deployed from a contract, no repository{% endif %} · {{ v.app.workload_class }}</p>
-  {% if error %}<div class="card err">{{ error }}</div>{% endif %}
+  {% set app = v.app %}
+  {% set active = app.status == "active" %}
+  <h1>{{ app.name }}
+    <span id="health">{% if active %}<span class="badge h-unknown">Checking…</span>{% else %}<span class="badge b-{{ app.status }}">{{ words.app_status.get(app.status, app.status) }}</span>{% endif %}</span></h1>
+  <p class="muted" style="margin-top:-12px">{% if app.has_repo %}From <span class="mono">{{ app.repo_full_name }}</span>{% else %}From a published image{% endif %}
+    · {{ words.classes.get(app.workload_class, app.workload_class) }}</p>
+  {% if error %}<div class="card err news">{{ error }}</div>{% endif %}
   {% if notice %}<div class="card">{{ notice }}</div>{% endif %}
 
-  {# What runs and what is newer (issue #182): read from the cluster and the
+  {% if not active %}
+  <h2>Setup</h2>
+  {% include "_status.html" %}
+  {% endif %}
+
+  {# Version and where it runs (issue #182): read from the cluster and the
      releases registry after the page is up, so neither can hold it. #}
-  <div id="running" hx-get="/apps/{{ v.app.id }}/running" hx-trigger="load" hx-swap="outerHTML">
-    <h2>Running</h2>
+  <div id="running" hx-get="/apps/{{ app.id }}/running" hx-trigger="load" hx-swap="outerHTML">
+    {% if active %}<h2>Version</h2><div class="card muted">Checking which version runs…</div>{% endif %}
+    <h2>Where it runs</h2>
     <table>
-      <thead><tr><th>Env</th><th>Cluster</th><th>Project</th><th>Namespace</th><th>Runs</th></tr></thead>
+      <thead><tr><th>Environment</th><th>Cluster</th><th>Version</th><th>Ready</th><th>Since</th></tr></thead>
       <tbody>
         {% for e in v.environments %}
-        <tr><td>{{ e.name }}</td><td>{{ e.cluster.name }}</td><td class="mono">{{ e.cluster.gcp_project }}</td><td class="mono">{{ e.namespace }}</td><td class="muted">reading the cluster…</td></tr>
+        <tr><td>{{ e.name }}</td><td>{{ e.cluster.name }}<small>namespace {{ e.namespace }}</small></td>
+          <td colspan="3" class="muted">Checking the cluster…</td></tr>
         {% endfor %}
       </tbody>
     </table>
   </div>
 
-  <h2>Provisioning</h2>
-  {% include "_status.html" %}
-
-  {% if not v.app.has_repo %}
-  <h2>Contract</h2>
-  <div class="card">
-    <p class="muted">Gojira deploys this app itself from the contract below: the image it names is
-      copied into the install's registry by digest and applied, with no repository, setup PR or
-      Actions run. Change it here and Provision again applies the new words.</p>
-    <form method="post" action="/apps/{{ v.app.id }}/contract" class="stack">
-      <textarea name="contract" rows="{{ (v.app.contract or '').count('\n') + 2 }}" class="mono" spellcheck="false">{{ v.app.contract or '' }}</textarea>
-      <button type="submit">Apply a new contract</button>
-    </form>
-    {% if v.app.base_files %}
-    <p class="muted">Beside the render, its k8s/base keeps:
-      {% for name in v.app.base_files | sort %}<span class="mono">{{ name }}</span>{% if not loop.last %}, {% endif %}{% endfor %}
-      (changed with the contract through <span class="mono">PUT /api/v1/apps/{{ v.app.id }}/contract</span>).</p>
-    {% endif %}
-  </div>
-  {% endif %}
-
-  {% if v.app.status == "active" and v.app.has_repo %}
-  <h2>Deploy</h2>
-  <div class="card">
-    <p class="muted">Re-runs CI from the current default branch — same pipeline as a
-      push, no commit required. Use it when the namespace lost its workloads
-      (a delete-then-reconnect, a wiped namespace) but the contract is fine.</p>
-    <form method="post" action="/apps/{{ v.app.id }}/redeploy">
-      <button type="submit">Redeploy</button>
-    </form>
-  </div>
-  {% endif %}
-  {% if v.app.status == "active" %}
-
-  <h2>Deploy history</h2>
+  {% if active %}
+  <h2>History</h2>
   {% if v.upgrades %}
   {% set u = v.upgrades[0] %}
   <div class="card" style="border-left:4px solid #2563eb">
-    <p><strong>{{ u.environment }}</strong> runs <span class="mono">{{ u.to }}</span>
-      {% if u.actor %}since {{ u.actor }} pressed{% else %}since{% endif %}
-      <span class="muted">({{ u.at }})</span>{% if u.from %}, before that <span class="mono">{{ u.from }}</span>{% endif %}.
-      {% if v.app.has_repo %}The repo carries the pin{% else %}The contract carries the pin{% endif %}; nothing was built and no run was waited for.</p>
+    <p style="margin-top:0"><strong>{{ u.environment }}</strong> moved to <span title="{{ u.to }}">{{ u.to | version }}</span>
+      {{ u.at | ago }}{% if u.actor %} ({{ u.actor }}){% endif %}{% if u.from %}, from <span title="{{ u.from }}">{{ u.from | version }}</span>{% endif %}.</p>
     {% if u.from %}
-    <form method="post" action="/apps/{{ v.app.id }}/image" style="display:inline">
+    <form method="post" action="/apps/{{ app.id }}/image" style="display:inline">
       <input type="hidden" name="image" value="{{ u.from }}">
-      <button type="submit" style="margin:0">Roll back to the previous image</button>
+      <button type="submit" style="margin:0;background:#6b7280">Go back to {{ u.from | version }}</button>
     </form>
     {% endif %}
   </div>
-  {% endif %}
-  {% for u in v.upgrades[1:] %}
-  <div class="card">
-    <p><span class="mono">{{ u.to }}</span> {% if u.actor %}by {{ u.actor }}{% endif %}
-      <span class="muted">{{ u.at }}</span>
-      <form method="post" action="/apps/{{ v.app.id }}/image" style="display:inline">
-        <input type="hidden" name="image" value="{{ u.to }}">
-        <button type="submit" style="margin:0 0 0 8px;font-size:0.8em;padding:4px 10px">Roll back to this</button>
-      </form></p>
+  {% for u in v.upgrades | earlier %}
+  <div class="card" style="padding:12px 20px">
+    <span title="{{ u.to }}">{{ u.to | version }}</span> <span class="muted">{{ u.at | ago }}{% if u.actor %}, {{ u.actor }}{% endif %}</span>
+    <form method="post" action="/apps/{{ app.id }}/image" style="display:inline">
+      <input type="hidden" name="image" value="{{ u.to }}">
+      <button type="submit" style="margin:0 0 0 8px;font-size:0.8em;padding:4px 10px;background:#6b7280">Go back to this</button>
+    </form>
   </div>
   {% endfor %}
+  {% elif not app.has_repo %}
+  <p class="muted">No upgrades yet.</p>
+  {% endif %}
+
   {% if v.rollback %}
   <div class="card" style="border-left:4px solid #d97706">
-    <p><strong>{{ v.rollback.environment }}</strong> was rolled back to
-      <span class="mono">{{ v.rollback.sha[:12] }}</span>
-      {% if v.rollback.actor %}by {{ v.rollback.actor }}{% endif %}
-      <span class="muted">({{ v.rollback.at }})</span> — git still points at the newer commit.</p>
-    <form method="post" action="/apps/{{ v.app.id }}/revert-pr" style="display:inline">
+    <p style="margin-top:0"><strong>{{ v.rollback.environment }}</strong> went back to commit
+      <span class="mono">{{ v.rollback.sha[:7] }}</span>{% if v.rollback.actor %} ({{ v.rollback.actor }}){% endif %}
+      <span class="muted">{{ v.rollback.at | ago }}</span>. The repository still has the newer commit, so the next push or
+      Deploy again brings the newer version back.</p>
+    <form method="post" action="/apps/{{ app.id }}/revert-pr" style="display:inline">
       <input type="hidden" name="sha" value="{{ v.rollback.sha }}">
-      <button type="submit" style="margin:0">Open revert PR to make it durable</button>
+      <button type="submit" style="margin:0">Keep it: open a pull request that undoes the newer commits</button>
     </form>
-    <p class="muted" style="margin-top:8px">A later push or Redeploy re-advances the cluster.
-      Drift won't flag an image-only difference — this banner is the record.</p>
   </div>
   {% endif %}
-  {% if not v.app.has_repo %}
-  {% elif not show_history %}
-  <div class="card">
-    <p class="muted">Every green CI run is a receipt — its manifests plus the exact image
-      digest built for that commit. <a href="/apps/{{ v.app.id }}?history=1">Show recent deploys</a>
-      to roll back to one.</p>
-  </div>
+
+  {% if app.has_repo %}
+  {% if not show_history %}
+  <p class="muted">Each successful deploy from the repository is kept, so you can go back to one.
+    <a href="/apps/{{ app.id }}?history=1">Show recent deploys</a></p>
   {% else %}
   {% if history_error %}<div class="card err">{{ history_error }}</div>{% endif %}
-  {% if not deploys and not history_error %}
-  <p class="muted">No successful deploys on record yet.</p>
-  {% endif %}
+  {% if not deploys and not history_error %}<p class="muted">No successful deploys yet.</p>{% endif %}
   {% for d in deploys %}
-  <div class="card">
-    <p><span class="mono">{{ d.sha[:12] }}</span> {{ d.title }}
-      <span class="muted">{{ d.finished_at }}</span>
-      · <a href="{{ d.run_url }}">run</a>
-      {% if loop.first %}
-      <span class="badge b-active">latest</span>
-      {% else %}
-      <form method="post" action="/apps/{{ v.app.id }}/rollback" style="display:inline">
-        <input type="hidden" name="sha" value="{{ d.sha }}">
-        <button type="submit" style="margin:0 0 0 8px;font-size:0.8em;padding:4px 10px">Roll back to this</button>
-      </form>
-      {% endif %}</p>
+  <div class="card" style="padding:12px 20px">
+    <span class="mono">{{ d.sha[:7] }}</span> {{ d.title }}
+    <span class="muted">{{ d.finished_at }}</span> · <a href="{{ d.run_url }}">details</a>
+    {% if loop.first %}
+    <span class="badge h-ok">current</span>
+    {% else %}
+    <form method="post" action="/apps/{{ app.id }}/rollback" style="display:inline">
+      <input type="hidden" name="sha" value="{{ d.sha }}">
+      <button type="submit" style="margin:0 0 0 8px;font-size:0.8em;padding:4px 10px;background:#6b7280">Go back to this</button>
+    </form>
+    {% endif %}
   </div>
   {% endfor %}
   {% if deploys %}
-  <p class="muted">Rollback re-applies that commit's manifests with its image digest — no
-    rebuild, seconds not minutes. Git keeps pointing at the newer commit — and drift
-    won't flag an image-only difference — so the banner above is the record; its
-    revert PR makes the rollback durable.</p>
+  <p class="muted">Going back puts that deploy back on the cluster exactly as it was, in seconds, without building
+    anything. The repository keeps its newer commits until you open the pull request offered above.</p>
   {% endif %}
   {% endif %}
 
-  <h2>Drift
-    <form method="post" action="/apps/{{ v.app.id }}/scan-drift" style="display:inline">
-      <button type="submit" style="margin:0 0 0 8px;font-size:0.8em;padding:4px 10px">Scan now</button>
+  <h2>Deploy again</h2>
+  <div class="card">
+    <p class="muted" style="margin-top:0">Runs the repository's deploy again from its default branch, as if you had
+      pushed. Use it if the app disappeared from the cluster but nothing in the repository changed.</p>
+    <form method="post" action="/apps/{{ app.id }}/redeploy">
+      <button type="submit" style="margin:0">Deploy again</button>
+    </form>
+  </div>
+
+  {% if v.environments | length > 1 %}
+  <h2>Release a version</h2>
+  <div class="card">
+    <p class="muted" style="margin-top:0">Tags the default branch with this version. Gojira builds it for
+      {{ v.environments[1].name }}, then deploys it to the other environments ({{ v.environments[-1].name }} waits for
+      approval). Opens the run on GitHub.</p>
+    <form method="post" action="/apps/{{ app.id }}/promote" class="row" style="align-items:flex-end">
+      <div><label>Version</label><input name="version" placeholder="e.g. v0.1.0" required></div>
+      <div style="flex:0 0 auto"><button type="submit" style="margin:0">Release</button></div>
+    </form>
+  </div>
+  {% endif %}
+  {% endif %}
+
+  <h2>Setup</h2>
+  {% include "_status.html" %}
+
+  {% endif %}
+
+  {% if not app.has_repo %}
+  <h2>Settings</h2>
+  <div class="card">
+    <p class="muted" style="margin-top:0">{{ app.name }}'s settings, as Gojira keeps them. When you save a change,
+      Gojira applies it to the cluster.</p>
+    <details>
+      <summary>Show the settings</summary>
+      <form method="post" action="/apps/{{ app.id }}/contract" class="stack">
+        <textarea name="contract" rows="{{ (app.contract or '').count('\n') + 2 }}" class="mono" spellcheck="false">{{ app.contract or '' }}</textarea>
+        <button type="submit">Save settings</button>
+      </form>
+      {% if app.base_files %}
+      <p class="muted">Gojira also keeps these Kubernetes files for it, as they are:
+        {% for name in app.base_files | sort %}<span class="mono">{{ name }}</span>{% if not loop.last %}, {% endif %}{% endfor %}.
+        To change them, use <span class="mono">PUT /api/v1/apps/{{ app.id }}/contract</span>.</p>
+      {% endif %}
+    </details>
+  </div>
+  {% endif %}
+
+  {% if active %}
+  <h2>Changes made outside Gojira
+    <form method="post" action="/apps/{{ app.id }}/scan-drift" style="display:inline">
+      <button type="submit" style="margin:0 0 0 8px;font-size:0.8em;padding:4px 10px;background:#6b7280">Check now</button>
     </form>
   </h2>
-  {% if not v.drift %}<p class="muted">No drift scan yet — click “Scan now”.</p>{% endif %}
+  {% if not v.drift %}<p class="muted">Not checked yet.</p>{% endif %}
   {% for d in v.drift %}
   <div class="card">
-    <p><strong>{{ d.environment }}</strong> <span class="badge b-{{ d.status }}">{{ d.status }}</span>
-      {% if d.pr_url %}· <a href="{{ d.pr_url }}">capture PR</a>{% endif %}</p>
+    <p style="margin-top:0"><strong>{{ d.environment }}</strong>
+      <span class="badge {{ 'h-ok' if d.status == 'resolved' else 'h-partial' }}">{{ words.drift.get(d.status, d.status) }}</span>
+      {% if d.pr_url %}· <a href="{{ d.pr_url }}">pull request to match</a>{% endif %}</p>
     {% if d.status == "resolved" %}
-      <p class="muted">Live cluster matches git.</p>
+      <p class="muted">The cluster matches the repository.</p>
     {% else %}
+    <details>
+      <summary>{{ d.fields | length }} setting{{ 's' if d.fields | length != 1 }} differ</summary>
       <table>
-        <thead><tr><th>Field</th><th>git</th><th>cluster</th></tr></thead>
+        <thead><tr><th>Setting</th><th>In the repository</th><th>On the cluster</th></tr></thead>
         <tbody>
           {% for path, desired, live in d.fields %}
           <tr><td class="mono">{{ path }}</td><td class="mono">{{ desired }}</td><td class="mono">{{ live }}</td></tr>
           {% endfor %}
         </tbody>
       </table>
-      <p class="muted">The cluster is authoritative during operations — the capture PR catches git up, it doesn't revert.</p>
+      <p class="muted">Gojira keeps what's on the cluster: the pull request changes the repository to match; it doesn't
+        undo the change.</p>
+    </details>
     {% endif %}
   </div>
   {% endfor %}
-  {% endif %}
 
   {% if v.sizing %}
-  <h2>Sizing</h2>
+  <h2>Resource use</h2>
   {% for s in v.sizing %}
   <div class="card">
-    <p><strong>{{ s.environment }}</strong>
-      {% if s.rec_status %}<span class="badge b-{{ s.rec_status }}">{{ s.rec_status }}</span>{% endif %}
-      {% if s.pr_url %}· <a href="{{ s.pr_url }}">sizing PR</a>{% endif %}
-      <span class="muted" style="font-size:0.85em">· last report {{ s.reported_at }}</span></p>
-    <table>
-      <thead><tr><th>Resource</th><th>Request</th><th>p95</th><th>p99</th><th>Limit</th></tr></thead>
-      <tbody>
-        {% for res, req, p95, p99, lim in s.usage %}
-        <tr><td>{{ res }}</td><td class="mono">{{ req }}</td><td class="mono">{{ p95 }}</td><td class="mono">{{ p99 }}</td><td class="mono">{{ lim }}</td></tr>
-        {% endfor %}
-      </tbody>
-    </table>
-    {% if s.proposed %}
+    <p style="margin-top:0"><strong>{{ s.environment }}</strong>
+      {% if s.rec_status %}<span class="badge {{ 'h-partial' if s.rec_status == 'open' else 'h-unknown' }}">{{ words.sizing.get(s.rec_status, s.rec_status) }}</span>{% endif %}
+      {% if s.pr_url %}· <a href="{{ s.pr_url }}">pull request</a>{% endif %}
+      <span class="muted" style="font-size:0.85em">· measured {{ s.reported_at }}</span></p>
+    {% if s.proposed %}<p>{{ s.justification }}</p>{% else %}<p class="muted">Sized right; no change needed.</p>{% endif %}
+    <details>
+      <summary>The numbers</summary>
       <table>
-        <thead><tr><th>Proposed</th><th>Request</th><th>Limit</th></tr></thead>
+        <thead><tr><th>Resource</th><th>Reserved</th><th>Usual peak (p95)</th><th>Highest (p99)</th><th>Limit</th></tr></thead>
+        <tbody>
+          {% for res, req, p95, p99, lim in s.usage %}
+          <tr><td>{{ res }}</td><td class="mono">{{ req }}</td><td class="mono">{{ p95 }}</td><td class="mono">{{ p99 }}</td><td class="mono">{{ lim }}</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+      {% if s.proposed %}
+      <table style="margin-top:10px">
+        <thead><tr><th>Suggested</th><th>Reserved</th><th>Limit</th></tr></thead>
         <tbody>
           {% for res, req, lim in s.proposed %}
           <tr><td>{{ res }}</td><td class="mono">{{ req }}</td><td class="mono">{{ lim }}</td></tr>
           {% endfor %}
         </tbody>
       </table>
-      <p class="muted">{{ s.justification }}</p>
-      {% if s.rec_status == "open" %}
-      <form method="post" action="/apps/{{ v.app.id }}/sizing/{{ s.environment }}/open-pr">
-        <button type="submit">Open sizing PR</button>
-      </form>
       {% endif %}
-    {% else %}
-      <p class="muted">Within class sizing — no change recommended.</p>
+    </details>
+    {% if s.proposed and s.rec_status == "open" %}
+    <form method="post" action="/apps/{{ app.id }}/sizing/{{ s.environment }}/open-pr">
+      <button type="submit">Open a pull request with these sizes</button>
+    </form>
     {% endif %}
   </div>
   {% endfor %}
   {% endif %}
-
-  {% if v.app.has_repo and v.environments | length > 1 %}
-  <h2>Release</h2>
-  <div class="card">
-    <p class="muted">Tag the default branch to promote: builds {{ v.environments[1].name }}, then
-      deploys the rest (prod behind its gate). Opens the Actions run.</p>
-    <form method="post" action="/apps/{{ v.app.id }}/promote" class="row" style="align-items:flex-end">
-      <div><label>Version</label><input name="version" placeholder="v0.1.0" required></div>
-      <div style="flex:0 0 auto"><button type="submit" style="margin:0">Cut release</button></div>
-    </form>
-  </div>
   {% endif %}
 
-  <h2>Danger zone</h2>
+  <h2>Delete this app</h2>
   <div class="card">
-    <form method="post" action="/apps/{{ v.app.id }}/delete"
-          onsubmit="return confirm('Delete {{ v.app.name }} from Gojira? Uncheck a box below first if you need to keep namespaces or cloud identity around.')">
+    <form method="post" action="/apps/{{ app.id }}/delete"
+          onsubmit="return confirm('Delete {{ app.name }} from Gojira? Untick a box first if you want to keep its space on the cluster or its cloud accounts.')">
       <label style="display:flex;align-items:center;gap:8px;margin:0 0 12px">
         <input type="checkbox" name="delete_namespaces" value="1" checked style="width:auto">
-        Also delete the Kubernetes namespaces on each environment
+        Also delete its space on each cluster (its Kubernetes namespaces)
       </label>
       <label style="display:flex;align-items:center;gap:8px;margin:0 0 12px">
         <input type="checkbox" name="teardown_identity" value="1" checked style="width:auto">
-        Also delete cloud identity (service accounts, IAM bindings, images)
+        Also delete its cloud accounts, permissions and images
       </label>
-      <button type="submit" style="background:#dc2626">Delete app</button>
+      <button type="submit" style="background:#dc2626;margin:0">Delete app</button>
     </form>
   </div>
 {% endblock %}

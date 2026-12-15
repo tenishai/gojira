@@ -29,11 +29,12 @@ from gojira.web.auth import identity_from
 from gojira.sizing import agent_deploy
 from gojira.sizing import profile as sizing_profile
 from gojira.sizing import service as sizing_service
-from gojira.web import auth
+from gojira.web import auth, words
 
 log = logging.getLogger(__name__)
 
 TEMPLATES = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
+words.install(TEMPLATES.env)
 
 # k8s object-name charset (RFC 1123 label): these values flow unsanitized into
 # Jinja2-rendered YAML and a GSA id (finding #3) — auto-merge removes the
@@ -346,7 +347,9 @@ def create_app(
         view = service.app_status(session, app_id)
         rel = service.releases_view(session, app_id, request.app.state.clients)
         headers = {"HX-Redirect": f"/apps/{app_id}"} if poll and view.upgrade_in_flight is None else {}
-        return TEMPLATES.TemplateResponse(request, "_running.html", {"v": view, "r": rel}, headers=headers)
+        health = service.health(view.app.workload_class, rel.running)
+        return TEMPLATES.TemplateResponse(request, "_running.html", {"v": view, "r": rel, "health": health},
+                                          headers=headers)
 
     @app.post("/apps/{app_id}/image")
     def upgrade_image(
@@ -437,7 +440,7 @@ def create_app(
             request.app.state.session_factory, app_id,
             clients=request.app.state.clients, config=request.app.state.config,
         )
-        return RedirectResponse(f"/apps/{app_id}?notice={quote('new contract stored: provisioning applies it')}",
+        return RedirectResponse(f"/apps/{app_id}?notice={quote('Settings saved. Gojira is applying them now.')}",
                                 status_code=303)
 
     @app.post("/apps/{app_id}/redeploy")
@@ -454,7 +457,7 @@ def create_app(
             service.redeploy_app(session, app_id, request.app.state.clients.github)
         except Exception as exc:
             log.warning("redeploy failed for app %s: %s", app_id, exc)
-            msg = quote(f"Redeploy failed: {str(exc)[:300]}")
+            msg = quote(f"Couldn't deploy again: {str(exc)[:300]}")
             return RedirectResponse(f"/apps/{app_id}?error={msg}", status_code=303)
         # send them to the Actions run the dispatch just triggered
         return RedirectResponse(

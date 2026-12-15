@@ -84,9 +84,9 @@ def test_app_detail_renders_drift_panel(client, session_factory):
 
     r = client.get(f"/apps/{app_id}")
     assert r.status_code == 200
-    assert "Drift" in r.text
+    assert "Changes made outside Gojira" in r.text
     assert "containers.app.resources.requests.cpu" in r.text
-    assert "capture PR" in r.text and "/pull/1" in r.text
+    assert "pull request to match" in r.text and "/pull/1" in r.text
 
 
 def test_app_detail_offers_provision_again_when_healthy(client, session_factory):
@@ -102,9 +102,9 @@ def test_app_detail_offers_provision_again_when_healthy(client, session_factory)
     r = client.get(f"/apps/{app_id}")
     assert r.status_code == 200
     # a healthy app can re-provision without delete + reconnect
-    assert "Provision again" in r.text
+    assert "Run setup again" in r.text
     assert f"/apps/{app_id}/provision" in r.text
-    assert "Retry" not in r.text  # that label is the failed-state affordance
+    assert "Try again" not in r.text  # that label is the failed-state affordance
 
 
 def test_app_detail_keeps_retry_for_failed(client, session_factory):
@@ -118,8 +118,8 @@ def test_app_detail_keeps_retry_for_failed(client, session_factory):
         app_id = a.id
 
     r = client.get(f"/apps/{app_id}")
-    assert "Retry" in r.text
-    assert "Provision again" not in r.text
+    assert "Try again" in r.text
+    assert "Run setup again" not in r.text
 
 
 def test_register_cluster_via_form(client):
@@ -177,12 +177,12 @@ def test_connect_provisions_and_status_reaches_terminal(client, session_factory)
             break
         time.sleep(0.1)
     assert "awaiting_pr" in text
-    assert "Setup PR" in text
+    assert "Review and merge it" in text
 
     detail = client.get(app_path)
     assert detail.status_code == 200
     assert "clips-api" in detail.text
-    assert "ensure_service_account" in detail.text  # scoped step rendered
+    assert "Create its deploy account" in detail.text  # scoped step rendered
     assert "@proj-a" in detail.text or "@proj-b" in detail.text
 
 
@@ -338,7 +338,7 @@ def test_redeploy_failure_surfaces_on_app_page(client, clients, session_factory)
 
     r = client.post(f"/apps/{app_id}/redeploy", follow_redirects=True)
     assert r.status_code == 200
-    assert "Redeploy failed" in r.text
+    assert "Couldn&#39;t deploy again" in r.text
     assert "workflow_dispatch" in r.text
 
 
@@ -1115,8 +1115,8 @@ def test_rollback_banner_renders_with_revert_button(client, session_factory):
 
     r = client.get(f"/apps/{app_id}")
     assert r.status_code == 200
-    assert "was rolled back to" in r.text
-    assert "Open revert PR" in r.text
+    assert "went back to commit" in r.text
+    assert "open a pull request that undoes the newer commits" in r.text
     assert f"/apps/{app_id}/revert-pr" in r.text
     assert ("c" * 12) in r.text
 

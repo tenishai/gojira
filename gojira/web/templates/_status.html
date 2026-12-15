@@ -1,46 +1,51 @@
-{# Self-replacing status panel: re-fetches itself every 2s until terminal. #}
+{# The app's setup: a line saying where it stands and the steps folded under
+   it (open while it runs or when one failed). Re-fetches itself every 2s
+   until terminal. #}
+{% set total = v.counts.values() | sum %}
+{% set done = v.counts.get('done', 0) + v.counts.get('skipped', 0) %}
+{% set stuck = v.steps | selectattr('status', 'equalto', 'failed') | first %}
 <div id="status"
      {% if not v.terminal %}hx-get="/apps/{{ v.app.id }}/status" hx-trigger="load delay:2s" hx-swap="outerHTML"{% endif %}>
   <div class="card">
-    <p>
-      <span class="badge b-{{ v.app.status }}">{{ v.app.status }}</span>
+    <p style="margin-top:0">
+      <span class="badge b-{{ v.app.status }}">{{ words.app_status.get(v.app.status, v.app.status) }}</span>
       <span class="muted">
-        {{ v.counts.get('done', 0) + v.counts.get('skipped', 0) }} done ·
-        {{ v.counts.get('running', 0) }} running · {{ v.counts.get('failed', 0) }} failed
+        {% if total %}{{ done }} of {{ total }} steps done{% else %}starting{% endif %}{% if stuck %}; stopped at “{{ stuck.name | step }}”{% endif %}
       </span>
-      {% if v.app.setup_pr_url %} · <a href="{{ v.app.setup_pr_url }}">Setup PR ↗</a>{% endif %}
-      {% if v.app.status == 'awaiting_pr' %}
-      <form method="post" action="/apps/{{ v.app.id }}/sync" style="display:inline">
-        <button type="submit" style="margin:0 0 0 8px;padding:4px 12px">I merged the PR — check</button>
-      </form>
-      <span class="muted">(auto-detection via webhook is coming)</span>
-      {% endif %}
       {% if v.app.status == 'failed' %}
       <form method="post" action="/apps/{{ v.app.id }}/provision" style="display:inline">
-        <button type="submit" style="margin:0 0 0 8px;padding:4px 12px">Retry</button>
+        <button type="submit" style="margin:0 0 0 8px;padding:4px 12px">Try again</button>
       </form>
-      {% elif v.terminal %}
-      {# re-run for healthy apps: verifies every step, refreshes the setup PR
-         if the generator moved on. Without this the only re-provision path is
-         delete + reconnect — the wrecking ball. #}
+      {% elif v.terminal and v.app.status != 'awaiting_pr' %}
+      {# Re-runs every step for a healthy app (each checks first, so it only
+         changes what is missing): the alternative is delete + reconnect. #}
       <form method="post" action="/apps/{{ v.app.id }}/provision" style="display:inline">
-        <button type="submit" style="margin:0 0 0 8px;padding:4px 12px">Provision again</button>
+        <button type="submit" style="margin:0 0 0 8px;padding:4px 12px;background:#6b7280">Run setup again</button>
       </form>
       {% endif %}
     </p>
+    {% if v.app.status == 'awaiting_pr' %}
+    <p>Gojira opened a pull request in <span class="mono">{{ v.app.repo_full_name }}</span> that sets up its deploys.
+      {% if v.app.setup_pr_url %}<a href="{{ v.app.setup_pr_url }}">Review and merge it</a>{% else %}Review and merge it{% endif %},
+      then tell Gojira:</p>
+    <form method="post" action="/apps/{{ v.app.id }}/sync">
+      <button type="submit" style="margin:0">I merged it</button>
+    </form>
+    {% elif v.app.setup_pr_url %}
+    <p class="muted">Setup pull request: <a href="{{ v.app.setup_pr_url }}">{{ v.app.setup_pr_url }}</a></p>
+    {% endif %}
     {% if v.steps %}
-    <div>
+    <details{% if not v.terminal or stuck %} open{% endif %}>
+      <summary>The steps</summary>
       {% for s in v.steps %}
       <div class="step">
-        <span class="badge b-{{ s.status }}">{{ s.status }}</span>
-        <span class="name">{{ s.name }}{% if s.scope %} <span class="scope">@{{ s.scope }}</span>{% endif %}</span>
-        {% if s.error %}<span class="err">{{ s.error }}</span>
-        {% elif s.resource_ref %}<span class="mono muted">{{ s.resource_ref }}</span>{% endif %}
+        <span class="badge b-{{ s.status }}">{{ words.step_status.get(s.status, s.status) }}</span>
+        <span class="name">{{ s.name | step }}{% if s.scope %} <span class="scope">· {{ s.scope }}</span>{% endif %}
+          {% if s.error %}<span class="detail err">{{ s.error }}</span>
+          {% elif s.resource_ref %}<span class="detail mono">{{ s.resource_ref }}</span>{% endif %}</span>
       </div>
       {% endfor %}
-    </div>
-    {% else %}
-    <p class="muted">Waiting for the first step…</p>
+    </details>
     {% endif %}
   </div>
 </div>

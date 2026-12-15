@@ -257,7 +257,7 @@ def test_the_connect_page_takes_a_pasted_contract(session_factory, clients):
                                      "cluster_dev": str(cid)}, follow_redirects=False)
     assert r.status_code == 303 and r.headers["location"].startswith("/apps/")
     page = client.get(r.headers["location"]).text
-    assert "deployed from a contract" in page and "Apply a new contract" in page and "Redeploy" not in page
+    assert "From a published image" in page and "Save settings" in page and "Deploy again" not in page
 
 
 def test_init_db_lets_repo_full_name_be_null_and_keeps_the_rows(tmp_path):

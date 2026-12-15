@@ -274,13 +274,13 @@ def test_the_page_has_the_form_the_banner_and_the_way_back(tmp_path, monkeypatch
     # the page loads Running after itself; a contract without releases: keeps the typed reference there
     assert f'hx-get="/apps/{app_id}/running"' in page
     partial = web.get(f"/apps/{app_id}/running").text
-    assert "does not say where new versions are published" in partial
+    assert "doesn't know where new versions of" in " ".join(partial.split())
     assert 'action="/apps/%d/image"' % app_id in partial and 'name="image"' in partial
     r = web.post(f"/apps/{app_id}/image", data={"image": f"ghcr.io/acme/a:1.1.0@{NEW}"}, follow_redirects=True)
     assert r.status_code == 200 and r.url.path == f"/apps/{app_id}" and app_id in web.app.state.upgrade_threads  # started; the Running card says so
     web.app.state.upgrade_threads[app_id].join(10)  # the press runs in a thread (#190)
     r = web.get(f"/apps/{app_id}")
-    assert f"ghcr.io/acme/a:1.1.0@{NEW}" in r.text and "Roll back to the previous image" in r.text
+    assert "moved to <span title" in r.text and "Go back to 1.0.0" in r.text
     assert f'value="ghcr.io/acme/a:1.0.0@{OLD}"' in r.text
     r = web.post(f"/apps/{app_id}/image", data={"image": "nope"}, follow_redirects=True)
     assert "names no digest" in r.text

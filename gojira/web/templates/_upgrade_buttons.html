@@ -1,0 +1,10 @@
+{# The upgrade form's button(s): an app that keeps data on a disk asks about a
+   backup first (issue #182), and the answer is recorded with the upgrade. #}
+{% if r.data_mount %}
+<p>{{ app.name }} keeps its data on a disk (<span class="mono">{{ r.data_mount }}</span>). Take a backup before
+  upgrading if you might want to go back to the data as it is now.</p>
+<button type="submit" name="backup" value="taken">I took a backup, upgrade</button>
+<button type="submit" name="backup" value="none" style="background:#6b7280">Upgrade without a backup</button>
+{% else %}
+<button type="submit">{{ label }}</button>
+{% endif %}

@@ -200,12 +200,12 @@ def test_history_page_lists_deploys_with_rollback_buttons(tmp_path):
     web, app_id, _ = _web_client(tmp_path, clients)
 
     plain = web.get(f"/apps/{app_id}").text
-    assert "Show recent deploys" in plain and "Roll back to this" not in plain
+    assert "Show recent deploys" in plain and "Go back to this" not in plain
 
     page = web.get(f"/apps/{app_id}?history=1").text
     assert TAG in page and "older" in page
-    assert page.count("Roll back to this") == 1  # newest is "latest", no button
-    assert "latest" in page
+    assert page.count("Go back to this") == 1  # newest is "current", no button
+    assert "current</span>" in page
 
 
 def test_rollback_route_applies_and_flashes_the_notice(tmp_path):

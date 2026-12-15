@@ -1333,6 +1333,7 @@ class RunningView:
     ago: str = ""      # the same, in words ("3 days")
     actor: str = ""    # who pressed, when Gojira's receipt names this image
     error: str = ""    # why nothing could be read, in a sentence
+    found: bool = True  # False: the cluster answered and the app is not on it
 
 
 @dataclass
@@ -1383,10 +1384,11 @@ def _running(app: App, env: Environment, kubectl: KubectlClient, upgrades: list[
     try:
         live = kubectl.get_resource(env.namespace, kind, app.name)
     except Exception as exc:  # a cluster that does not answer is a sentence, not a 500
-        view.error = f"could not read the cluster: {str(exc)[:200]}"
+        view.error = f"Couldn't reach the cluster: {str(exc)[:200]}"
         return view
     if not live:
-        view.error = f"nothing named {app.name} runs in {env.namespace} on {env.cluster.name}"
+        view.error = f"Not on the cluster: nothing named {app.name} in namespace {env.namespace} on {env.cluster.name}"
+        view.found = False
         return view
     spec = live.get("spec", {})
     pod = (spec.get("jobTemplate", {}).get("spec", {}).get("template", {}) if kind == "cronjob"
@@ -1405,6 +1407,35 @@ def _running(app: App, env: Environment, kubectl: KubectlClient, upgrades: list[
             view.actor = u.get("actor") or ""
             break
     return view
+
+
+def health(workload_class: str, running: list[RunningView]) -> tuple[str, str]:
+    """How an app is doing, in a word or two, from what each environment's
+    cluster said: `(words, kind)`, kind one of ok, partial, down, unknown
+    (the page colours by it). A scheduled job has no pods between runs, so
+    being on the cluster is all it can show."""
+    if not running:
+        return "No environments", "unknown"
+    if any(r.error and r.found for r in running):
+        return "Couldn't check", "unknown"
+    if workload_class == "cron":
+        return ("Scheduled", "ok") if all(r.found for r in running) else ("Not on the cluster", "down")
+    states = []
+    for r in running:
+        if not r.found or (r.desired and not r.ready):
+            states.append("down")
+        elif r.ready >= r.desired:
+            states.append("ok")
+        else:
+            states.append("partial")
+    if all(s == "ok" for s in states):
+        return "Running", "ok"
+    if all(s == "down" for s in states):
+        return "Not running", "down"
+    if len(running) == 1:
+        return f"{running[0].ready} of {running[0].desired} running", "partial"
+    trouble = ", ".join(r.environment for r, s in zip(running, states, strict=True) if s != "ok")
+    return f"Trouble in {trouble}", "partial"
 
 
 def _notes_url(releases: str, tag: str) -> str:
@@ -1432,7 +1463,7 @@ def releases_view(session: Session, app_id: int, clients: ProvisionClients) -> R
         contract = _contract_text(app, clients.github)
         needs = read_app_needs(contract) if contract.strip() else {}
     except Exception as exc:
-        view.error = f"could not read gojira.yaml from {app.repo_full_name}: {str(exc)[:200]}"
+        view.error = f"Couldn't read the settings (gojira.yaml) from {app.repo_full_name}: {str(exc)[:200]}"
         return view
     view.contract_image = needs.get("published_image", "")
     view.releases = needs.get("releases", "")
@@ -1444,7 +1475,7 @@ def releases_view(session: Session, app_id: int, clients: ProvisionClients) -> R
     try:
         tags = [(t, d) for t, d in clients.gcp.list_tags(view.releases) if version_key(t) is not None]
     except Exception as exc:
-        view.error = f"could not list {view.releases}: {str(exc)[:200]}"
+        view.error = f"Couldn't check for new versions at {view.releases}: {str(exc)[:200]}"
         return view
     tags.sort(key=lambda td: version_key(td[0]) or (), reverse=True)
     if tags:

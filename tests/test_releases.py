@@ -182,8 +182,8 @@ def test_every_failure_is_a_sentence_on_the_view(session):
     gcp.list_error = GCPError("UNAUTHORIZED")
     clients = _clients(DeployRepoGitHub(CONTRACT), gcp)   # no deployment on the cluster either
     r = service.releases_view(session, app.id, clients)
-    assert r.running[0].error.startswith("nothing named a runs in ns")
-    assert r.error.startswith(f"could not list {GHCR}") and r.newer == []
+    assert r.running[0].error.startswith("Not on the cluster: nothing named a in namespace ns")
+    assert r.error.startswith(f"Couldn't check for new versions at {GHCR}") and r.newer == []
     # a source-built app has no image and no releases, and no error
     r = service.releases_view(session, app.id, _clients(DeployRepoGitHub("app: a\nclass: web\n"), _gcp()))
     assert r.contract_image == "" and r.releases == "" and r.error == ""
@@ -261,10 +261,10 @@ def test_the_page_offers_the_newer_releases_and_nothing_is_typed(tmp_path, monke
     monkeypatch.setattr(svc, "kustomize_build", lambda overlay: [{"kind": "Deployment", "metadata": {"name": "a"}}])
     web, app_id = _web(tmp_path, _clients(DeployRepoGitHub(CONTRACT), _gcp()))
     partial = web.get(f"/apps/{app_id}/running").text
-    assert "1 of 1 ready" in partial and "runs <strong>1.0.0</strong>" in partial
+    assert "<td>1 of 1</td>" in partial and "<strong>a 1.0.0.</strong>" in partial and "Running</span>" in partial
     assert f'<option value="{MIRROR}:1.2.0@{NEWER}">1.2.0' in partial
     assert f'<option value="{MIRROR}:1.1.0@{NEW}">1.1.0' in partial
-    assert "1.0.0@" not in partial.split("<select")[1] and "0.9.0" not in partial
+    assert "1.0.0@" not in partial.split("<select")[1].split("</select>")[0] and "0.9.0" not in partial
     assert 'type="text" name="image"' not in partial        # a picker, not a text box
     assert "https://github.com/acme/a/releases/tag/1.2.0" in partial
     r = web.post(f"/apps/{app_id}/image", data={"image": f"{MIRROR}:1.2.0@{NEWER}"}, follow_redirects=True)
@@ -278,7 +278,7 @@ def test_the_page_asks_an_app_with_state_and_records_the_answer(tmp_path, monkey
     monkeypatch.setattr(svc, "kustomize_build", lambda overlay: [{"kind": "Deployment", "metadata": {"name": "a"}}])
     web, app_id = _web(tmp_path, _clients(DeployRepoGitHub(STATEFUL), _gcp()), token="t")
     partial = web.get(f"/apps/{app_id}/running").text
-    assert "keeps state on <span class=\"mono\">a-data</span>" in partial
+    assert "keeps its data on a disk (<span class=\"mono\">a-data</span>)" in partial
     assert 'name="backup" value="taken"' in partial and 'name="backup" value="none"' in partial
     r = web.post(f"/apps/{app_id}/image", data={"image": f"{MIRROR}:1.1.0@{NEW}"}, follow_redirects=True)
     assert "keeps state on a-data" in r.text and app_id not in web.app.state.upgrade_threads
@@ -317,7 +317,7 @@ def test_a_deploy_repo_that_cannot_be_read_is_a_sentence_not_a_claim(tmp_path):
     github.read_file = boom
     web, app_id = _web(tmp_path, _clients(github, _gcp()))
     r = web.get(f"/apps/{app_id}/running")
-    assert r.status_code == 200 and "could not read gojira.yaml" in r.text and "is built from" not in r.text
+    assert r.status_code == 200 and "Couldn&#39;t read the settings (gojira.yaml)" in r.text and "is built from" not in r.text
 
 
 def test_the_api_refuses_a_backup_answer_that_is_neither_taken_nor_none(tmp_path, monkeypatch):
