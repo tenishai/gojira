@@ -219,19 +219,51 @@ def connect_app(
     return app
 
 
+_COMMIT = re.compile(r"[0-9a-f]{7,40}")
+
+
+def version_words(image: str) -> str:
+    """An image reference as a person names it: its version (`v0.3.104`), the
+    commit it was built from, or, with neither, the start of its digest."""
+    _, tag, digest = split_image_ref(image or "")
+    if tag and version_key(tag) is not None:
+        return tag
+    if tag and _COMMIT.fullmatch(tag):
+        return f"built from commit {tag[:7]}"
+    if tag:
+        return tag
+    if digest:
+        return f"image {digest.removeprefix('sha256:')[:12]}"
+    return image or ""
+
+
+def _no_app(app_id: int) -> ValueError:
+    return ValueError(f"There's no app {app_id} in Gojira.")
+
+
+def _not_set_up(app: App, cannot: str) -> ValueError:
+    """The refusal for an action that needs a finished setup, saying where
+    the setup stands in the words the pages use."""
+    where = {
+        "failed": "its setup failed",
+        "awaiting_pr": "it's waiting for you to merge its setup pull request",
+    }.get(str(app.status), "it's still being set up")
+    return ValueError(f"{app.name} isn't fully set up yet ({where}), so {cannot}. Finish its setup first.")
+
+
 def validate_contract(text: str) -> dict:
     """The needs a contract declares, or a ValueError naming what is wrong.
     An app without a repository is deployed from a published image, so the
     contract must name one (issue #198)."""
     if not text.strip():
-        raise ValueError("the contract is empty")
+        raise ValueError("The settings are empty.")
     needs = read_app_needs(text)
     if not needs.get("published_image"):
-        raise ValueError("the contract names no image: an app without a repository is deployed from "
-                         "a published image (`image: <registry>/<path>:<tag>`)")
+        raise ValueError("The settings need an `image:` line naming the published image to run "
+                         "(`image: <registry>/<path>:<tag>`).")
     klass = read_app_class(text)
     if klass and klass not in WORKLOAD_CLASSES:
-        raise ValueError(f"unknown workload class {klass!r} in the contract")
+        raise ValueError(f'"{klass}" isn\'t a kind of app Gojira knows. Use one of: {", ".join(WORKLOAD_CLASSES)}.')
     return needs
 
 
@@ -255,7 +287,7 @@ def connect_image_app(
         check_base_files(base_files)
     klass = read_app_class(contract) or workload_class
     if klass not in WORKLOAD_CLASSES:
-        raise ValueError(f"unknown workload class {klass!r}")
+        raise ValueError(f'"{klass}" isn\'t a kind of app Gojira knows. Use one of: {", ".join(WORKLOAD_CLASSES)}.')
     app = App(name=name, repo_full_name=None, installation_id=0, workload_class=klass, contract=contract,
               base_files_json=json.dumps(base_files, sort_keys=True) if base_files else None)
     session.add(app)
@@ -274,9 +306,9 @@ def set_contract(session: Session, app_id: int, contract: str, base_files: dict[
     with a repository, whose gojira.yaml is the contract."""
     app = session.get(App, app_id)
     if app is None:
-        raise ValueError(f"no such app: {app_id}")
+        raise _no_app(app_id)
     if app.has_repo:
-        raise ValueError(f"{app.name} is deployed from {app.repo_full_name}: its gojira.yaml there is the contract")
+        raise ValueError(f"{app.name}'s settings live in {app.repo_full_name} (gojira.yaml); change them there.")
     validate_contract(contract)
     if base_files is not None:
         check_base_files(base_files)
@@ -775,7 +807,7 @@ def deploy_history(
     follow-up surface."""
     app = session.get(App, app_id)
     if app is None:
-        raise ValueError(f"no such app: {app_id}")
+        raise _no_app(app_id)
     if not app.has_repo:
         return []  # its history is the receipts on the page (app.deployed, app.upgraded)
     branch = github.default_branch(app.repo_full_name)
@@ -811,19 +843,19 @@ def rollback_app(
     render = render or kustomize_build
     app = session.get(App, app_id)
     if app is None:
-        raise ValueError(f"no such app: {app_id}")
-    _needs_repo(app, "rollback to a commit", "its image picker rolls back to a previous image")
+        raise _no_app(app_id)
+    _needs_repo(app, "there's no commit to go back to", "To go back, use History on its page.")
     if app.status != AppStatus.ACTIVE:
-        raise ValueError(f"app is {app.status}, not active — nothing to roll back")
+        raise _not_set_up(app, "there's no earlier deploy to go back to")
     if not _FULL_SHA.fullmatch(sha):
-        raise ValueError(f"not a full commit sha: {sha!r}")
+        raise ValueError(f"{sha!r} isn't a full commit id (40 characters).")
     env = app.environments[0]
     image = f"{env.cluster.ar_repo}/{app.name}"
     tag = sha[:12]
     digest = clients.gcp.image_digest(image, tag)
     if digest is None:
         raise ValueError(
-            f"the registry holds no image for {tag} — that commit was never built here"
+            f"Commit {tag[:7]} was never built here, so there's nothing to go back to."
         )
 
     with tempfile.TemporaryDirectory() as tmp:
@@ -833,7 +865,8 @@ def rollback_app(
         overlay = workdir / "k8s" / "overlays" / env.name
         kust_path = overlay / "kustomization.yaml"
         if not kust_path.is_file():
-            raise ValueError(f"commit {tag} has no k8s/overlays/{env.name} — can't roll back to it")
+            raise ValueError(f"Commit {tag[:7]} has no settings for {env.name} (k8s/overlays/{env.name}), "
+                             "so it can't be deployed there.")
         # The same override CI applies at deploy time. Comments in the
         # workspace copy don't survive the round-trip; the file in git does.
         kust = yaml.safe_load(kust_path.read_text()) or {}
@@ -841,7 +874,7 @@ def rollback_app(
         kust_path.write_text(yaml.safe_dump(kust, sort_keys=False))
         docs = render(overlay)
         if not docs:
-            raise ValueError(f"commit {tag} renders no objects — refusing an empty apply")
+            raise ValueError(f"Commit {tag[:7]} describes nothing to run, so Gojira didn't deploy it.")
         clients.kubectl_for(env.cluster).apply(yaml.safe_dump_all(docs, sort_keys=False))
 
     session.add(Event(app_id=app.id, type="app.rolled_back", payload_json=json.dumps({
@@ -851,8 +884,8 @@ def rollback_app(
     session.commit()
     log.info("rollback applied for %s (%s -> %s) by %s", app.name, env.name, tag, actor or "?")
     return (
-        f"{env.name} now runs {tag}. Git still points at the newer commit — "
-        "open a revert PR to make this stick; the next push or Redeploy re-advances."
+        f"{env.name} is back on commit {tag[:7]}. The repository still has the newer commits, so the next "
+        "push brings them back; to keep this version, open the pull request offered on the page."
     )
 
 
@@ -873,14 +906,14 @@ def parse_image_ref(ref: str) -> tuple[str, str, str]:
     left, sep, digest = ref.partition("@")
     if not sep or not _DIGEST.fullmatch(digest):
         raise ValueError(
-            f"{ref or '(empty)'} names no digest: an upgrade is <repository>:<tag>@sha256:<digest>, "
-            "the bytes a release published"
+            f"{ref or '(nothing)'} isn't a full image reference. Use the form "
+            "registry/path:tag@sha256:… so Gojira deploys exactly that image."
         )
     repo, _, tag = left.rpartition(":")
     if not repo or "/" in tag:
         repo, tag = left, ""
     if not repo or " " in repo:
-        raise ValueError(f"{ref} is not an image reference")
+        raise ValueError(f"{ref} isn't an image reference.")
     return repo, tag, digest
 
 
@@ -898,7 +931,7 @@ def _rewrite_image_line(contract: str, image: str, note: str = "") -> str:
     note stands in its place."""
     m = _IMAGE_LINE.search(contract)
     if m is None:
-        raise ValueError("gojira.yaml has no image: line")
+        raise ValueError("The settings have no `image:` line to change.")
     rest = m.group(3)
     rest = rest[: rest.index("#")].rstrip() if "#" in rest else rest.rstrip()
     rest = f"{rest}   # {note}" if note else rest
@@ -939,9 +972,9 @@ def upgrade_plan(
 ) -> UpgradePlan:
     app = session.get(App, app_id)
     if app is None:
-        raise ValueError(f"no such app: {app_id}")
+        raise _no_app(app_id)
     if app.status != AppStatus.ACTIVE:
-        raise ValueError(f"app is {app.status}, not active — nothing to upgrade")
+        raise _not_set_up(app, "it can't be upgraded")
     repo, tag, digest = parse_image_ref(image)
     image = f"{repo}:{tag}@{digest}" if tag else f"{repo}@{digest}"
     contract = _contract_text(app, clients.github)
@@ -949,19 +982,19 @@ def upgrade_plan(
     current = needs.get("published_image", "")
     if not current:
         raise ValueError(
-            f"{app.name} is built from {app.repo_full_name}, not deployed from a published image: "
-            "a push to its default branch is its release"
+            f"{app.name} is built from {app.repo_full_name}, so there's nothing to pick here: "
+            "every push to its default branch deploys a new version."
         )
     if image_repository(current) != repo:
         raise ValueError(
-            f"not the image {app.name} deploys: its contract names {image_repository(current)}, and an "
-            f"upgrade is a new tag or digest of that image, not {repo}"
+            f"That's a different image. {app.name} runs {image_repository(current)}; an upgrade must be "
+            f"a new version of that same image, not {repo}."
         )
     mount = needs.get("data_mount")
     if mount is not None and backup == "":
         raise ValueError(
-            f"{app.name} keeps state on {mount.pvc}: say whether you took a backup before this "
-            "upgrade (the page asks; the API records the answer it is given)"
+            f"{app.name} keeps its data on a disk ({mount.pvc}). Say whether you took a backup before "
+            "upgrading (the API takes backup: taken or none)."
         )
     env = app.environments[0]
     target_repo = f"{env.cluster.ar_repo}/{app.name}"
@@ -1015,15 +1048,15 @@ def upgrade_image(
         got = clients.gcp.image_digest(repo, tag)
         if got != digest:
             raise ValueError(
-                f"the copy of {tag} from {releases} into {repo} resolves to {got or 'nothing'}, "
-                f"not {digest}: refusing to deploy what was not asked for"
+                f"Gojira copied {tag} from {releases}, but the copy isn't the image the release published "
+                f"({got or 'nothing'}, not {digest}), so it stopped before deploying anything."
             )
     clients.gcp.copy_image(image, f"{target_repo}:{tag}")
     got = clients.gcp.image_digest(target_repo, tag)
     if got != digest:
         raise ValueError(
-            f"the copy of {tag} into {target_repo} resolves to {got or 'nothing'}, not {digest}: "
-            "refusing to deploy what was not asked for"
+            f"Gojira copied {tag}, but the copy isn't the image the release published "
+            f"({got or 'nothing'}, not {digest}), so it stopped before deploying anything."
         )
 
     with tempfile.TemporaryDirectory() as tmp:
@@ -1088,8 +1121,8 @@ def upgrade_image(
                 })))
                 session.commit()
                 log.info("upgrade of %s to %s needs a review: %s", app.name, tag, url)
-                return (f"{app.repo_full_name}'s rules refused Gojira's push, so the pin is a pull request: "
-                        f"{url}. Merge it and its workflow deploys {tag}; the cluster is unchanged until then")
+                return (f"The upgrade to {tag} is waiting in a pull request, because {app.repo_full_name} doesn't "
+                        f"let Gojira push to it directly: {url}. Merge it to deploy; nothing changes until then.")
         # A contract app has no CI to put its identity on its ServiceAccount;
         # the apply carries it (an app with a repo keeps CI's annotation, which
         # the server-side apply below leaves alone).
@@ -1103,10 +1136,10 @@ def upgrade_image(
                     "environment": env.name, "from": current, "to": image, "actor": actor, "error": failure,
                 })))
                 session.commit()
-                where = f"{app.repo_full_name} carries the pin" if app.has_repo else "the contract carries the pin"
+                before = version_words(current) or "the previous version"
                 raise RuntimeError(
-                    f"{tag} is applied and {where}, but the rollout did not "
-                    f"finish: {failure}. The previous image is one press away: {current}"
+                    f"{app.name} {tag} was deployed but didn't start properly: {failure}. "
+                    f"To go back, use \"Go back to {before}\" in History."
                 )
 
     session.add(Event(app_id=app.id, type="app.upgraded", payload_json=json.dumps({
@@ -1116,11 +1149,7 @@ def upgrade_image(
     })))
     session.commit()
     log.info("upgrade applied for %s (%s -> %s) by %s", app.name, env.name, tag, actor or "?")
-    if not app.has_repo:
-        pin = "the contract on Gojira carries the pin"
-    else:
-        pin = f"{app.repo_full_name} carries the pin" if committed else f"{app.repo_full_name} already named it"
-    return f"{env.name} now runs {tag} ({digest[:19]}…); {pin}"
+    return f"{env.name} now runs {app.name} {tag}."
 
 
 def open_revert_pr(
@@ -1138,17 +1167,17 @@ def open_revert_pr(
     """
     app = session.get(App, app_id)
     if app is None:
-        raise ValueError(f"no such app: {app_id}")
-    _needs_repo(app, "revert pull request", "the contract on Gojira is the record")
+        raise _no_app(app_id)
+    _needs_repo(app, "there's no pull request to open", "Gojira keeps its settings itself.")
     if app.status != AppStatus.ACTIVE:
-        raise ValueError(f"app is {app.status}, not active")
+        raise _not_set_up(app, "there's nothing to undo")
     if not _FULL_SHA.fullmatch(sha):
-        raise ValueError(f"not a full commit sha: {sha!r}")
+        raise ValueError(f"{sha!r} isn't a full commit id (40 characters).")
     tag = sha[:12]
     branch = f"gojira/revert-{tag}"
     existing = github.existing_pr(app.repo_full_name, branch)
     if existing:
-        return f"revert PR already open: {existing}"
+        return f"A pull request to keep this version is already open: {existing}"
 
     with tempfile.TemporaryDirectory() as tmp:
         workdir = Path(tmp) / "repo"
@@ -1165,7 +1194,7 @@ def open_revert_pr(
             "tree through the normal pipeline.",
         )
         if not committed:
-            return f"git already matches {tag} — nothing to revert"
+            return f"The repository already matches commit {tag[:7]}; nothing to undo."
         github.push(workdir, branch)
         url = github.open_pr(
             app.repo_full_name,
@@ -1184,7 +1213,7 @@ def open_revert_pr(
     })))
     session.commit()
     log.info("revert PR for %s back to %s: %s (by %s)", app.name, tag, url, actor or "?")
-    return f"revert PR opened: {url}"
+    return f"Opened a pull request to keep this version: {url}"
 
 
 def _needs_repo(app: App, verb: str, instead: str) -> None:
@@ -1192,7 +1221,7 @@ def _needs_repo(app: App, verb: str, instead: str) -> None:
     to a commit) belong to an app with a repository; an app deployed from a
     contract has its image picker and Provision again (issue #198)."""
     if not app.has_repo:
-        raise ValueError(f"{app.name} is deployed from a contract, not a repository: no {verb} here; {instead}")
+        raise ValueError(f"{app.name} has no repository, so {verb}. {instead}")
 
 
 def redeploy_app(session: Session, app_id: int, github: GitHubClient) -> str:
@@ -1203,8 +1232,8 @@ def redeploy_app(session: Session, app_id: int, github: GitHubClient) -> str:
     """
     app = session.get(App, app_id)
     if app is None:
-        raise ValueError("no such app")
-    _needs_repo(app, "redeploy", "Provision again applies its contract")
+        raise ValueError("There's no such app in Gojira.")
+    _needs_repo(app, "there's nothing to deploy again from", "Run setup again to re-apply its settings.")
     branch = github.default_branch(app.repo_full_name)
     github.dispatch_workflow(app.repo_full_name, CI_WORKFLOW, branch)
     session.add(Event(app_id=app.id, type="app.redeployed"))
@@ -1221,7 +1250,7 @@ def cut_release(github: GitHubClient, repo: str, version: str) -> str:
     """
     tag = version.strip()
     if not tag:
-        raise ValueError("a version is required")
+        raise ValueError("Give the release a version, like v1.2.0.")
     if not tag.startswith("v"):
         tag = f"v{tag}"
     github.create_tag(repo, tag, github.head_sha(repo))

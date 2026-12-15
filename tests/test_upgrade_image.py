@@ -119,7 +119,7 @@ def test_one_call_copies_pins_applies_and_records(session):
     kubectl = clients.kubectl_for(cluster)
     assert any("kind: Deployment" in m for m in kubectl.applied)
     assert "rollout:ns/a" in kubectl.calls
-    assert "now runs 1.1.0" in msg and "carries the pin" in msg
+    assert msg == "dev now runs a 1.1.0."
     # the receipt: who, from what, to what
     view = service.app_status(session, app.id)
     assert view.upgrades[0]["actor"] == "kyle@example.com"
@@ -139,17 +139,17 @@ def test_the_rollback_is_the_same_call_with_the_previous_reference(session):
     github.contract = github.contract.replace(f"1.0.0@{OLD}", f"1.1.0@{NEW}")
     msg = service.upgrade_image(session, app.id, image=f"ghcr.io/acme/a:1.0.0@{OLD}", actor="x",
                                 clients=clients, config=Config(), render=_render({}))
-    assert "now runs 1.0.0" in msg
+    assert "now runs a 1.0.0" in msg
     assert [u["to"].split("@")[0] for u in service.app_status(session, app.id).upgrades] == [
         "ghcr.io/acme/a:1.0.0", "ghcr.io/acme/a:1.1.0"]
     assert clients.kubectl_for(cluster).calls.count("rollout:ns/a") == 2
 
 
 @pytest.mark.parametrize("image,word", [
-    ("ghcr.io/acme/a:1.1.0", "names no digest"),
-    ("", "names no digest"),
-    (f"ghcr.io/acme/b:1.1.0@{NEW}", "not the image a deploys"),
-    (f"docker.io/library/a:1.1.0@{NEW}", "not the image a deploys"),
+    ("ghcr.io/acme/a:1.1.0", "a full image reference"),
+    ("", "a full image reference"),
+    (f"ghcr.io/acme/b:1.1.0@{NEW}", "That's a different image"),
+    (f"docker.io/library/a:1.1.0@{NEW}", "That's a different image"),
 ])
 def test_refusals_name_the_reason_and_touch_nothing(session, image, word):
     app, cluster = _active_app(session)
@@ -168,7 +168,7 @@ def test_a_source_built_app_and_an_inactive_app_are_refused(session):
                               clients=_clients(github, FakeGCPClient()), config=Config())
     app.status = AppStatus.AWAITING_PR
     session.commit()
-    with pytest.raises(ValueError, match="not active"):
+    with pytest.raises(ValueError, match="isn't fully set up yet"):
         service.upgrade_image(session, app.id, image=f"ghcr.io/acme/a:1.1.0@{NEW}", actor="x",
                               clients=_clients(DeployRepoGitHub(), FakeGCPClient()), config=Config())
 
@@ -178,7 +178,7 @@ def test_a_copy_that_resolves_to_other_bytes_is_refused_before_any_write(session
     github, gcp = DeployRepoGitHub(), FakeGCPClient()
     gcp.copied_digest = "sha256:" + "cc" * 32
     clients = _clients(github, gcp)
-    with pytest.raises(ValueError, match="refusing to deploy what was not asked for"):
+    with pytest.raises(ValueError, match="stopped before deploying anything"):
         service.upgrade_image(session, app.id, image=f"ghcr.io/acme/a:1.1.0@{NEW}", actor="x",
                               clients=clients, config=Config())
     assert github.cloned is None and not clients.kubectl_for(cluster).applied
@@ -191,7 +191,7 @@ def test_rules_that_refuse_the_push_get_a_pull_request_and_the_cluster_waits(ses
     clients = _clients(github, gcp)
     msg = service.upgrade_image(session, app.id, image=f"ghcr.io/acme/a:1.1.0@{NEW}", actor="x",
                                 clients=clients, config=Config(), render=_render({}))
-    assert "pull request" in msg and "unchanged" in msg
+    assert "waiting in a pull request" in msg and "nothing changes until then" in msg
     assert github.pushed == "gojira/upgrade-1.1.0" and "open_pr:gojira/upgrade-1.1.0->main" in github.calls
     session.refresh(app)
     assert app.status == AppStatus.AWAITING_PR and app.setup_pr_url.endswith("/pull/1")
@@ -212,10 +212,10 @@ def test_a_roll_that_does_not_finish_says_so_and_names_the_way_back(session):
     app, cluster = _active_app(session)
     clients = _clients(DeployRepoGitHub(), FakeGCPClient())
     clients.kubectl_for(cluster).rollout_failure = "deployment \"a\" exceeded its progress deadline"
-    with pytest.raises(RuntimeError, match="rollout did not finish") as exc:
+    with pytest.raises(RuntimeError, match="didn't start properly") as exc:
         service.upgrade_image(session, app.id, image=f"ghcr.io/acme/a:1.1.0@{NEW}", actor="x",
                               clients=clients, config=Config(), render=_render({}))
-    assert f"ghcr.io/acme/a:1.0.0@{OLD}" in str(exc.value)
+    assert '"Go back to 1.0.0" in History' in str(exc.value)
     assert service.app_status(session, app.id).upgrades == []
     assert any(e.type == "app.upgrade_failed" for e in service.app_status(session, app.id).events)
 
@@ -257,13 +257,13 @@ def test_the_api_upgrades_under_the_token_and_reports_the_receipt(tmp_path, monk
     r = web.post(f"/api/v1/apps/{app_id}/image", json=body, headers={"Authorization": "Bearer s3cr3t"})
     assert r.status_code == 200, r.text
     assert r.json()["upgrade"]["to"] == body["image"] and r.json()["upgrade"]["actor"] == "api token"
-    assert "now runs 1.1.0" in r.json()["message"]
+    assert "now runs a 1.1.0" in r.json()["message"]
     status = web.get(f"/api/v1/apps/{app_id}", headers={"Authorization": "Bearer s3cr3t"}).json()
     assert status["upgrade"]["to"] == body["image"]
     # a refusal is a sentence, not a 500
     r = web.post(f"/api/v1/apps/{app_id}/image", json={"image": "ghcr.io/acme/a:1.2.0"},
                  headers={"Authorization": "Bearer s3cr3t"})
-    assert r.status_code == 422 and "names no digest" in r.json()["error"]
+    assert r.status_code == 422 and "a full image reference" in r.json()["error"]
 
 
 def test_the_page_has_the_form_the_banner_and_the_way_back(tmp_path, monkeypatch):
@@ -283,4 +283,4 @@ def test_the_page_has_the_form_the_banner_and_the_way_back(tmp_path, monkeypatch
     assert "moved to <span title" in r.text and "Go back to 1.0.0" in r.text
     assert f'value="ghcr.io/acme/a:1.0.0@{OLD}"' in r.text
     r = web.post(f"/apps/{app_id}/image", data={"image": "nope"}, follow_redirects=True)
-    assert "names no digest" in r.text
+    assert "a full image reference" in r.text

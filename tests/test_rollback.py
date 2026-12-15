@@ -96,7 +96,7 @@ def test_rollback_pins_the_receipt_and_applies_it(session):
     assert github.checked_out_sha == SHA
     kubectl = clients.kubectl_for(cluster)
     assert any("kind: Deployment" in m for m in kubectl.applied)
-    assert TAG in msg and "revert PR" in msg
+    assert TAG[:7] in msg and "open the pull request" in msg
 
     view = service.app_status(session, app.id)
     ev = next(e for e in view.events if e.type == "app.rolled_back")
@@ -122,7 +122,7 @@ def test_rollback_refuses_partial_or_junk_shas(session):
     gcp = FakeGCPClient(existing={"image_digests": {f"{cluster.ar_repo}/a:{TAG}": DIGEST}})
     clients = _clients(RepoTreeGitHub(), gcp)
     for bad in (TAG, "main", "", "zz" * 20):
-        with pytest.raises(ValueError, match="full commit sha"):
+        with pytest.raises(ValueError, match="isn't a full commit id"):
             service.rollback_app(
                 session, app.id, sha=bad, actor="x", clients=clients, render=lambda o: []
             )
@@ -133,7 +133,7 @@ def test_rollback_needs_an_active_app(session):
     app.status = AppStatus.PENDING
     session.commit()
     gcp = FakeGCPClient(existing={"image_digests": {f"{cluster.ar_repo}/a:{TAG}": DIGEST}})
-    with pytest.raises(ValueError, match="not active"):
+    with pytest.raises(ValueError, match="isn't fully set up yet"):
         service.rollback_app(
             session, app.id, sha=SHA, actor="x",
             clients=_clients(RepoTreeGitHub(), gcp), render=lambda o: [],
@@ -154,7 +154,7 @@ def test_rollback_refuses_an_empty_render(session):
     app, cluster = _active_app(session)
     gcp = FakeGCPClient(existing={"image_digests": {f"{cluster.ar_repo}/a:{TAG}": DIGEST}})
     clients = _clients(RepoTreeGitHub(), gcp)
-    with pytest.raises(ValueError, match="empty apply"):
+    with pytest.raises(ValueError, match="describes nothing to run"):
         service.rollback_app(
             session, app.id, sha=SHA, actor="x", clients=clients, render=lambda o: []
         )
@@ -231,7 +231,7 @@ def test_rollback_route_applies_and_flashes_the_notice(tmp_path):
         svc.kustomize_build = orig
 
     assert r.status_code == 200
-    assert "now runs " + TAG in r.text.replace("&#39;", "'")
+    assert "is back on commit " + TAG[:7] in r.text.replace("&#39;", "'")
     kubectl = next(iter(clients.kubectl_for.by_cluster.values()))
     assert any("kind: Deployment" in m for m in kubectl.applied)
 
@@ -259,7 +259,7 @@ def test_revert_pr_restores_tree_and_opens_pr(session):
     assert f"restore_tree:{TARGET}" in gh.calls
     assert gh.branch == f"gojira/revert-{TARGET[:12]}"
     assert gh.pushed == gh.branch
-    assert "revert PR opened:" in msg
+    assert "Opened a pull request to keep this version:" in msg
     view = service.app_status(session, app.id)
     assert any(e.type == "app.revert_pr_opened" for e in view.events)
 
@@ -284,7 +284,7 @@ def test_revert_pr_nothing_to_revert_when_git_matches(session):
 
     msg = service.open_revert_pr(session, app.id, TARGET, gh)
 
-    assert "nothing to revert" in msg
+    assert "nothing to undo" in msg
     assert gh.pushed is None
     view = service.app_status(session, app.id)
     assert not any(e.type == "app.revert_pr_opened" for e in view.events)

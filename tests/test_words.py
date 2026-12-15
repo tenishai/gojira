@@ -80,3 +80,26 @@ def test_a_moment_is_said_as_time_since_it():
     assert words.ago(now.isoformat()) == "just now"
     assert words.ago((now - timedelta(days=4, hours=1)).isoformat()) == "4 days ago"
     assert words.ago("not a time") == "not a time"
+
+
+def test_the_service_refuses_in_everyday_words():
+    """Every sentence service.py raises or returns to a person (the pages show
+    them, and the API returns the same text) is free of workshop words."""
+    import ast
+
+    import gojira.service as service_mod
+
+    tree = ast.parse(Path(service_mod.__file__).read_text())
+    said = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Raise) and isinstance(node.exc, ast.Call) and node.exc.args:
+            said.append(node.exc.args[0])
+        elif isinstance(node, ast.Return) and isinstance(node.value, (ast.JoinedStr, ast.Call)):
+            said.append(node.value)
+    text = " ".join(
+        c.value for s in said for c in ast.walk(s) if isinstance(c, ast.Constant) and isinstance(c.value, str)
+    ).lower()
+    assert "set up" in text, "no sentences found"
+    for jargon in ("contract", "carries the pin", "press", "not active", "revert pr", "redeploy",
+                   "provision again", "rollout", "resolves to", "workload class"):
+        assert jargon not in text, jargon

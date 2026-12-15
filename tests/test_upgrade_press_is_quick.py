@@ -68,7 +68,7 @@ def test_the_press_returns_while_the_upgrade_runs_and_the_card_follows_it(tmp_pa
 def test_a_refusal_still_comes_back_at_once_with_no_thread(tmp_path):
     web, app_id = _web(tmp_path, _clients(DeployRepoGitHub(), FakeGCPClient()))
     r = web.post(f"/apps/{app_id}/image", data={"image": "nope"}, follow_redirects=False)
-    assert r.status_code == 303 and "names%20no%20digest" in r.headers["location"]
+    assert r.status_code == 303 and "a%20full%20image%20reference" in r.headers["location"]
     assert app_id not in web.app.state.upgrade_threads
     assert not any(t == "app.upgrade_started" for t, _ in _events(web, app_id))
 
