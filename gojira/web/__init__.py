@@ -35,6 +35,7 @@ log = logging.getLogger(__name__)
 
 TEMPLATES = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
 words.install(TEMPLATES.env)
+NO_SUCH_CLUSTER = "That cluster isn't added to Gojira (it may have been removed)."
 
 # k8s object-name charset (RFC 1123 label): these values flow unsanitized into
 # Jinja2-rendered YAML and a GSA id (finding #3) — auto-merge removes the
@@ -154,7 +155,7 @@ def create_app(
     def deploy_agent(cluster_id: int, request: Request, session: Session = Depends(get_session)):
         cluster = session.get(models.Cluster, cluster_id)
         if cluster is None:
-            return RedirectResponse("/clusters?error=no such cluster", status_code=303)
+            return RedirectResponse(f"/clusters?error={quote(NO_SUCH_CLUSTER)}", status_code=303)
         clients = request.app.state.clients
         try:
             msg = agent_deploy.deploy_agent(
@@ -167,7 +168,8 @@ def create_app(
             log.info("%s", msg)
         except Exception as exc:
             log.warning("agent deploy to %s failed: %s", cluster.name, exc)
-            return RedirectResponse(f"/clusters?error=Agent deploy failed: {exc}", status_code=303)
+            msg = f"Couldn't turn on resource tracking: {exc}"
+            return RedirectResponse(f"/clusters?error={quote(msg)}", status_code=303)
         return RedirectResponse("/clusters", status_code=303)
 
     @app.post("/clusters")
@@ -194,7 +196,8 @@ def create_app(
             )
         except Exception as exc:  # connectivity check or DB error → show it
             log.warning("cluster registration failed: %s", exc)
-            return RedirectResponse(f"/clusters?error=Registration failed: {exc}", status_code=303)
+            msg = f"Couldn't add the cluster: {exc}"
+            return RedirectResponse(f"/clusters?error={quote(msg)}", status_code=303)
         return RedirectResponse("/clusters", status_code=303)
 
     @app.post("/clusters/{cluster_id}/access")
@@ -206,12 +209,13 @@ def create_app(
     ):
         cluster = session.get(models.Cluster, cluster_id)
         if cluster is None:
-            return RedirectResponse("/clusters?error=no such cluster", status_code=303)
+            return RedirectResponse(f"/clusters?error={quote(NO_SUCH_CLUSTER)}", status_code=303)
         try:
             service.set_cluster_access(session, cluster, access, gcp=request.app.state.clients.gcp)
         except Exception as exc:
             log.warning("cluster %s access change failed: %s", cluster.name, exc)
-            return RedirectResponse(f"/clusters?error=Access change failed: {exc}", status_code=303)
+            msg = f"Couldn't change how Gojira reaches the cluster: {exc}"
+            return RedirectResponse(f"/clusters?error={quote(msg)}", status_code=303)
         return RedirectResponse("/clusters", status_code=303)
 
     @app.get("/connect", response_class=HTMLResponse)
@@ -240,14 +244,26 @@ def create_app(
 
         # repo: dropdown choice, overridden by a manual entry if the operator
         # typed one; or a pasted contract, and Gojira deploys it itself (#198)
+        # The page asks which source first (`source`) and hides the other's
+        # fields, which may still hold what was typed before a change of mind.
         repo = field("repo_manual") or field("repo_select")
         contract = field("contract")
+        source = field("source")
+        if source == "repo":
+            contract = ""
+        elif source == "image":
+            repo = ""
+
+        def refuse(sentence: str) -> RedirectResponse:
+            return RedirectResponse(f"/connect?error={quote(sentence)}", status_code=303)
+
         if not repo and not contract:
-            return RedirectResponse("/connect?error=pick+a+repo+or+paste+a+contract", status_code=303)
+            return refuse("Choose a repository, or paste the settings of a published image.")
         if repo and contract:
-            return RedirectResponse("/connect?error=a+repo+or+a+contract%2C+not+both", status_code=303)
+            return refuse("Choose a repository or a published image, not both.")
         if repo and not request.app.state.clients.github.available:
-            return RedirectResponse(f"/connect?error={quote(service.NO_GITHUB)}", status_code=303)
+            return refuse("This Gojira isn't connected to GitHub, so it can't add apps from a repository. "
+                          "Paste the settings of a published image instead.")
         if repo:
             existing = service.app_by_repo(session, repo)
             if existing:  # already connected — take them to it rather than 500 on the unique constraint
@@ -257,7 +273,7 @@ def create_app(
                 return RedirectResponse(f"/connect?error={msg}", status_code=303)
         name = field("name")
         if not name:
-            return RedirectResponse("/connect?error=app+name+is+required", status_code=303)
+            return refuse("Give the app a name.")
         env_names = request.app.state.config.defaults.environments
         env_map: dict[str, tuple[int, str]] = {}
         for env in env_names:
@@ -269,7 +285,7 @@ def create_app(
             namespace = field(f"namespace_{env}") or name
             env_map[env] = (int(cluster_id), namespace)
         if not env_map:
-            return RedirectResponse("/connect?error=map+at+least+one+environment", status_code=303)
+            return refuse("Choose a cluster for at least one environment.")
         if contract:
             try:
                 app_obj = service.connect_image_app(

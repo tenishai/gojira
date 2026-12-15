@@ -27,6 +27,16 @@ All notable changes to Gojira are documented here. The format loosely follows
   when it waits on one. The Repo and Setup PR columns, empty for every app
   deployed from an image, are gone; the repository and the kind of app sit
   under its name.
+- **The Clusters and Add an app pages ask in everyday words.** Clusters: a
+  cluster's row says how Gojira reaches it ("Public address" or "Private
+  network only", with Change) and whether resource tracking is on (Turn on,
+  Reinstall), where a cut-off dropdown and "Deploy agent · rotate token" were;
+  the form is "Add a cluster", its examples look like examples, and each way
+  in says what it means. Connect repo is now **Add an app**: it asks where the
+  app comes from (a GitHub repository, or a published image and its settings)
+  and shows only that one's fields, asks what kind of app it is with a line
+  for each, and says what happens next. Its refusals are sentences ("Choose a
+  cluster for at least one environment."). The docs name the new buttons.
 
 ### Fixed
 

@@ -64,6 +64,29 @@ CLASSES = {
     "gpu": "GPU workload",
 }
 
+# How Gojira reaches a cluster's control plane (models.CLUSTER_ACCESS).
+ACCESS = {
+    "dns": "Public address",
+    "internal": "Private network only",
+}
+ACCESS_HELP = {
+    "dns": "reachable from anywhere, and only with a Google sign-in. Gojira turns it on for the cluster "
+           "if it's off. Choose this unless you have a reason not to.",
+    "internal": "for a cluster that must have no public address. Gojira and your CI runners must then "
+                "run inside the cluster's network.",
+}
+
+# What each kind of app is, for the person choosing one (gojira/opinions).
+CLASS_HELP = {
+    "web": "serves a website or an API; scales with traffic",
+    "worker": "runs in the background and takes no web traffic",
+    "gateway": "a single copy that routes requests to other services",
+    "agent": "a single copy of an AI agent, such as one that lives in Slack",
+    "cron": "runs on a schedule, then stops",
+    "heavy": "a website or API that needs more memory and CPU",
+    "gpu": "needs a GPU",
+}
+
 DRIFT_STATUS = {
     "open": "Changed",
     "pr_opened": "Pull request open",
@@ -129,7 +152,8 @@ def install(env) -> None:
     """Give a Jinja environment these words."""
     env.globals["words"] = {
         "step": STEPS, "step_status": STEP_STATUS, "app_status": APP_STATUS,
-        "classes": CLASSES, "drift": DRIFT_STATUS, "sizing": SIZING_STATUS,
+        "classes": CLASSES, "class_help": CLASS_HELP, "drift": DRIFT_STATUS, "sizing": SIZING_STATUS,
+        "access": ACCESS, "access_help": ACCESS_HELP,
     }
     env.filters["version"] = version
     env.filters["step"] = step

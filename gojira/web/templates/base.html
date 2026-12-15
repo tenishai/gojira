@@ -46,6 +46,9 @@
     .h-down { background:#fee2e2; color:#991b1b; } .h-unknown { background:#f3f4f6; color:#6b7280; }
     textarea { width:100%; padding:8px 10px; border:1px solid var(--line); border-radius:8px; }
     details > summary { cursor:pointer; color:var(--accent); margin:4px 0; }
+    ::placeholder { color:#b6bac1; }
+    form.stack label.choice { display:flex; align-items:flex-start; gap:8px; color:var(--fg); font-size:14px; margin:6px 0; }
+    label.choice input { width:auto; margin:4px 0 0; }
     td small { display:block; color:var(--muted); font-size:12px; }
   </style>
 </head>
@@ -55,7 +58,7 @@
     <nav>
       <a href="/">Apps</a>
       <a href="/clusters">Clusters</a>
-      <a href="/connect">Connect repo</a>
+      <a href="/connect">Add an app</a>
     </nav>
   </header>
   <main>{% block content %}{% endblock %}</main>
