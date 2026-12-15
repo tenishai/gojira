@@ -1,0 +1,27 @@
+{# One app on the apps list. A finished app's version and health come from its
+   cluster: the list renders at once and each row fetches its own (GET
+   /apps/{id}/row), so one slow cluster holds up one row. An app still being
+   set up says where its setup stands instead. #}
+{% set active = a.status == "active" %}
+<tr{% if active and not loaded %} hx-get="/apps/{{ a.id }}/row" hx-trigger="load" hx-swap="outerHTML"{% endif %}>
+  <td><a href="/apps/{{ a.id }}">{{ a.name }}</a>
+    <small>{% if a.repo_full_name %}<span class="mono">{{ a.repo_full_name }}</span> · {% endif %}{{ words.classes.get(a.workload_class, a.workload_class) }}</small></td>
+  <td>
+    {% if loaded %}
+      {% set seen = running | rejectattr('error') | map(attribute='image') | map('version') | unique | list %}
+      {% if seen | length == 1 %}{{ seen[0] }}
+      {% elif seen %}{% for r in running if not r.error %}{{ r.environment }} {{ r.image | version }}{% if not loop.last %} · {% endif %}{% endfor %}
+      {% else %}<span class="muted">—</span>{% endif %}
+    {% elif active %}<span class="muted">…</span>
+    {% else %}<span class="muted">—</span>{% endif %}
+  </td>
+  <td>
+    {% if loaded %}<span class="badge h-{{ health[1] }}">{{ health[0] }}</span>
+      {% set why = running | selectattr('error') | map(attribute='error') | first %}
+      {% if why %}<small>{{ why | truncate(90) }}</small>{% endif %}
+    {% elif active %}<span class="badge h-unknown">Checking…</span>
+    {% else %}<span class="badge b-{{ a.status }}">{{ words.app_status.get(a.status, a.status) }}</span>
+      {% if a.status == "awaiting_pr" and a.setup_pr_url %}<small><a href="{{ a.setup_pr_url }}">Review and merge it</a></small>{% endif %}
+    {% endif %}
+  </td>
+</tr>

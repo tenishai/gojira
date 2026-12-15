@@ -1417,7 +1417,7 @@ def health(workload_class: str, running: list[RunningView]) -> tuple[str, str]:
     if not running:
         return "No environments", "unknown"
     if any(r.error and r.found for r in running):
-        return "Couldn't check", "unknown"
+        return "Couldn't check", "partial"  # a problem to look at, not a quiet state
     if workload_class == "cron":
         return ("Scheduled", "ok") if all(r.found for r in running) else ("Not on the cluster", "down")
     states = []
@@ -1447,6 +1447,16 @@ def _notes_url(releases: str, tag: str) -> str:
     return ""
 
 
+def running_view(session: Session, app_id: int, clients: ProvisionClients) -> list[RunningView]:
+    """What each environment runs, read from its cluster, with no registry
+    call: the apps list asks this once per row."""
+    app = session.get(App, app_id)
+    if app is None:
+        raise KeyError(f"app {app_id} not found")
+    upgrades = app_status(session, app_id).upgrades
+    return [_running(app, env, clients.kubectl_for(env.cluster), upgrades) for env in app.environments]
+
+
 def releases_view(session: Session, app_id: int, clients: ProvisionClients) -> ReleasesView:
     """What runs where, and what is newer (issue #182). Reads the cluster per
     environment and the `releases:` repository once; every failure is a
@@ -1455,10 +1465,7 @@ def releases_view(session: Session, app_id: int, clients: ProvisionClients) -> R
     app = session.get(App, app_id)
     if app is None:
         raise KeyError(f"app {app_id} not found")
-    upgrades = app_status(session, app_id).upgrades
-    view = ReleasesView()
-    for env in app.environments:
-        view.running.append(_running(app, env, clients.kubectl_for(env.cluster), upgrades))
+    view = ReleasesView(running=running_view(session, app_id, clients))
     try:
         contract = _contract_text(app, clients.github)
         needs = read_app_needs(contract) if contract.strip() else {}

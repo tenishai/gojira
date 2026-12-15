@@ -44,7 +44,7 @@ def _run(env="dev", ready=2, desired=2, error="", found=True):
     ("web", [_run(ready=1)], ("1 of 2 running", "partial")),
     ("web", [_run(ready=0)], ("Not running", "down")),
     ("web", [_run(error="Not on the cluster: …", found=False)], ("Not running", "down")),
-    ("web", [_run(error="Couldn't reach the cluster: …")], ("Couldn't check", "unknown")),
+    ("web", [_run(error="Couldn't reach the cluster: …")], ("Couldn't check", "partial")),
     ("web", [_run(), _run("prod", ready=0)], ("Trouble in prod", "partial")),
     ("cron", [_run(ready=0, desired=0)], ("Scheduled", "ok")),
     ("web", [], ("No environments", "unknown")),
