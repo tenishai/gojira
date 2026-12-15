@@ -12,7 +12,7 @@ import re
 from pathlib import Path
 from urllib.parse import quote
 
-from fastapi import Depends, FastAPI, Form, Request
+from fastapi import Depends, FastAPI, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, Field, field_validator, model_validator
@@ -94,6 +94,18 @@ def create_app(
         return TEMPLATES.TemplateResponse(
             request, "index.html", {"apps": service.list_apps(session)}
         )
+
+    @app.get("/apps/{app_id}/row", response_class=HTMLResponse)
+    def app_row(app_id: int, request: Request, session: Session = Depends(get_session)):
+        # One row of the apps list with what the cluster says (its version and
+        # health), loaded after the list so one slow cluster holds one row.
+        a = session.get(models.App, app_id)
+        if a is None:
+            raise HTTPException(404)
+        running = service.running_view(session, app_id, request.app.state.clients)
+        return TEMPLATES.TemplateResponse(request, "_app_row.html", {
+            "a": a, "running": running, "loaded": True,
+            "health": service.health(a.workload_class, running)})
 
     @app.get("/clusters", response_class=HTMLResponse)
     def clusters(request: Request, session: Session = Depends(get_session), error: str = "", notice: str = ""):

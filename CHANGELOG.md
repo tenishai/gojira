@@ -19,6 +19,14 @@ All notable changes to Gojira are documented here. The format loosely follows
   everyday words: "Run setup again" for "Provision again", "Settings" for
   "Contract", "Changes made outside Gojira" for "Drift". Nothing a button does
   has changed. The words live in `gojira/web/words.py`.
+- **The apps list says how each app is.** Its columns are App, Version and
+  Health: each finished app's row asks its cluster after the list is up (so a
+  slow cluster holds one row, not the page) and says Running, 1 of 2 running,
+  Not running or Couldn't check, with the version it runs. An app still being
+  set up says where its setup stands, with a link to the setup pull request
+  when it waits on one. The Repo and Setup PR columns, empty for every app
+  deployed from an image, are gone; the repository and the kind of app sit
+  under its name.
 
 ### Fixed
 
