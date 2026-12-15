@@ -200,7 +200,7 @@ def test_a_press_copies_the_release_into_the_contracts_repository_first(session)
     copies = [c for c in gcp.calls if c.startswith("copy_image:")]
     assert copies == [f"copy_image:{GHCR}@{NEW}->{MIRROR}:1.1.0",                    # releases -> image: repo
                       f"copy_image:{MIRROR}:1.1.0@{NEW}->{cluster.ar_repo}/a:1.1.0"]  # image: repo -> install
-    assert "now runs 1.1.0" in msg
+    assert "now runs a 1.1.0" in msg
     line = next(ln for ln in github.tree_at_commit["gojira.yaml"].splitlines() if ln.startswith("image:"))
     assert line.startswith(f"image: {MIRROR}:1.1.0@{NEW}   # 1.1.0, set on Gojira by rich@example.com")
     assert "pinned by" not in line   # the previous writer's note about the previous image is gone
@@ -218,7 +218,7 @@ def test_a_release_copy_that_resolves_to_other_bytes_is_refused_before_any_write
     app, cluster = _active_app(session)
     github, gcp = DeployRepoGitHub(CONTRACT), _gcp()
     gcp.copied_digest = "sha256:" + "ff" * 32
-    with pytest.raises(ValueError, match=f"copy of 1.1.0 from {GHCR}"):
+    with pytest.raises(ValueError, match=f"Gojira copied 1.1.0 from {GHCR}, but the copy isn't the image"):
         service.upgrade_image(session, app.id, image=f"{MIRROR}:1.1.0@{NEW}", actor="x",
                               clients=_clients(github, gcp), config=Config())
     assert github.cloned is None
@@ -228,7 +228,7 @@ def test_an_app_that_keeps_state_is_asked_about_a_backup_first(session):
     app, cluster = _active_app(session)
     github, gcp = DeployRepoGitHub(STATEFUL), _gcp()
     clients = _clients(github, gcp)
-    with pytest.raises(ValueError, match="keeps state on a-data"):
+    with pytest.raises(ValueError, match=r"keeps its data on a disk \(a-data\)"):
         service.upgrade_image(session, app.id, image=f"{MIRROR}:1.1.0@{NEW}", actor="x",
                               clients=clients, config=Config(), backup="")
     assert not gcp.calls and github.cloned is None
@@ -281,7 +281,7 @@ def test_the_page_asks_an_app_with_state_and_records_the_answer(tmp_path, monkey
     assert "keeps its data on a disk (<span class=\"mono\">a-data</span>)" in partial
     assert 'name="backup" value="taken"' in partial and 'name="backup" value="none"' in partial
     r = web.post(f"/apps/{app_id}/image", data={"image": f"{MIRROR}:1.1.0@{NEW}"}, follow_redirects=True)
-    assert "keeps state on a-data" in r.text and app_id not in web.app.state.upgrade_threads
+    assert "keeps its data on a disk (a-data)" in r.text and app_id not in web.app.state.upgrade_threads
     r = web.post(f"/apps/{app_id}/image", data={"image": f"{MIRROR}:1.1.0@{NEW}", "backup": "taken"},
                  follow_redirects=True)
     assert r.url.path == f"/apps/{app_id}" and app_id in web.app.state.upgrade_threads  # started; the Running card says so
@@ -346,7 +346,7 @@ def test_a_cron_app_keeps_its_schedule_through_a_press(session):
     clients = _clients(github, gcp)
     msg = service.upgrade_image(session, app.id, image=f"{MIRROR}:1.1.0@{NEW}", actor="x",
                                 clients=clients, config=Config(), render=_render({}))
-    assert "now runs 1.1.0" in msg
+    assert "now runs a 1.1.0" in msg
     assert 'schedule: "0 3 * * *"' in github.tree_at_commit["gojira.yaml"]
     assert "rollout:ns/a" not in clients.kubectl_for(cluster).calls   # a CronJob has no rollout to await
     assert read_app_needs(contract)["schedule"] == "0 3 * * *"

@@ -8,6 +8,16 @@ All notable changes to Gojira are documented here. The format loosely follows
 
 ### Changed
 
+- **Gojira's refusals and results are sentences a person can act on.** What
+  the server says when it turns something down or finishes it (shown on the
+  pages, and returned by the API) is in everyday words: "kobo isn't fully set
+  up yet (its setup failed), so it can't be upgraded. Finish its setup first."
+  where it said "app is failed, not active — nothing to upgrade"; "That's a
+  different image. kobo runs …" for "not the image kobo deploys"; "prod now
+  runs kobo v1.2.0." for "… the contract on Gojira carries the pin"; a failed
+  upgrade says which "Go back to …" button undoes it. Callers that act on
+  status codes (the stack installer, kobo) are unaffected; a test keeps
+  workshop words out of these sentences.
 - **An app's page leads with what a person comes to do.** It opens with the
   app's health beside its name (Running, 1 of 2 running, Not running, Couldn't
   check: what the cluster says, where it said "active" for any app whose setup

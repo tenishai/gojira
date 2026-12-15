@@ -4,10 +4,7 @@ way in the code and another way to the person reading the page. The code's
 names stay the code's; this module is the one place they turn into English.
 """
 
-import re
-
-from gojira.gcp import version_key
-from gojira.steps import split_image_ref
+from gojira.service import _ago, version_words
 
 # What each provisioning step does, as a sentence a stranger can read.
 STEPS = {
@@ -101,28 +98,11 @@ SIZING_STATUS = {
     "stale": "Out of date",
 }
 
-_COMMIT = re.compile(r"[0-9a-f]{7,40}")
-
-
-def version(image: str) -> str:
-    """An image reference as a person names it: its version (`v0.3.104`), the
-    commit it was built from, or, with neither, the start of its digest."""
-    _, tag, digest = split_image_ref(image or "")
-    if tag and version_key(tag) is not None:
-        return tag
-    if tag and _COMMIT.fullmatch(tag):
-        return f"built from commit {tag[:7]}"
-    if tag:
-        return tag
-    if digest:
-        return f"image {digest.removeprefix('sha256:')[:12]}"
-    return image or ""
+version = version_words  # the service names versions in its own sentences too
 
 
 def ago(ts) -> str:
     """A moment as time since it: "just now", "4 days ago"."""
-    from gojira.service import _ago
-
     said = _ago(str(ts or ""))
     if not said:
         return str(ts or "")

@@ -133,9 +133,9 @@ def test_a_roll_that_does_not_finish_is_a_failed_deploy_with_a_receipt(session_f
 
 
 @pytest.mark.parametrize("contract, word", [
-    ("app: x\nclass: web\n", "names no image"),
+    ("app: x\nclass: web\n", "need an `image:` line"),
     ("", "empty"),
-    ("app: x\nclass: spaceship\nimage: ghcr.io/a/x:1\n", "unknown workload class"),
+    ("app: x\nclass: spaceship\nimage: ghcr.io/a/x:1\n", "isn't a kind of app Gojira knows"),
 ])
 def test_a_contract_that_cannot_be_deployed_is_refused_before_anything_is_stored(session_factory, contract, word):
     cid = _cluster(session_factory)
@@ -154,7 +154,7 @@ def test_the_upgrade_press_lands_the_pin_in_the_stored_contract(session_factory,
                                     render=lambda overlay: [{"kind": "Deployment"}])
         app = s.get(App, app_id)
         assert f"image: ghcr.io/acme/hello:1.1.0@{D2}" in app.contract
-        assert "the contract on Gojira carries the pin" in msg
+        assert "now runs hello" in msg
         upgraded = [e for e in s.query(Event).filter_by(app_id=app_id) if e.type == "app.upgraded"]
     assert len(upgraded) == 1 and yaml.safe_load(upgraded[0].payload_json)["committed"] is False
     assert clients.github.cloned is None and "commit" not in clients.github.calls
@@ -168,14 +168,14 @@ def test_a_new_contract_is_stored_and_the_git_levers_are_refused(session_factory
         app = s.get(App, app_id)
         assert "1.1.0" in app.contract
         assert any(e.type == "app.contract_changed" for e in app.events)
-        with pytest.raises(ValueError, match="names no image"):
+        with pytest.raises(ValueError, match="need an `image:` line"):
             service.set_contract(s, app_id, "app: hello\nclass: web\n")
         for call in (
             lambda: service.redeploy_app(s, app_id, clients.github),
             lambda: service.rollback_app(s, app_id, sha="a" * 40, actor="", clients=clients),
             lambda: service.open_revert_pr(s, app_id, "a" * 40, clients.github),
         ):
-            with pytest.raises(ValueError, match="deployed from a contract"):
+            with pytest.raises(ValueError, match="has no repository"):
                 call()
     # drift scans clone nothing for it
     with session_factory() as s:
@@ -187,7 +187,7 @@ def test_set_contract_is_refused_for_an_app_with_a_repository(session_factory, c
     cid = _cluster(session_factory)
     with session_factory() as s:
         app = service.connect_app(s, name="r", repo_full_name="acme/r", workload_class="web", env_map={"dev": (cid, "r")})
-        with pytest.raises(ValueError, match="gojira.yaml there is the contract"):
+        with pytest.raises(ValueError, match="settings live in"):
             service.set_contract(s, app.id, CONTRACT)
 
 
@@ -239,7 +239,7 @@ def test_the_api_takes_a_contract_in_place_of_a_repository(session_factory, clie
     ({"name": "x", "contract": CONTRACT, "auto_merge_setup_pr": True,
       "environments": [{"name": "dev", "cluster": "dev"}]}, "no setup PR"),
     ({"name": "x", "contract": "app: x\nclass: web\n", "environments": [{"name": "dev", "cluster": "dev"}]},
-     "names no image"),
+     "need an `image:` line"),
 ])
 def test_the_api_refuses_a_contract_it_cannot_deploy(session_factory, clients, body, word):
     _cluster(session_factory)
