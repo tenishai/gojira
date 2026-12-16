@@ -6,6 +6,18 @@ All notable changes to Gojira are documented here. The format loosely follows
 
 ## [Unreleased]
 
+### Fixed
+
+- **Opening the apps list no longer runs Gojira out of memory.** Each row of
+  the apps list (v1.10.0) read its cluster through a fresh `gcloud
+  get-credentials`, a ~100 MB process taking seconds; seventeen rows at once
+  passed a 1 GiB pod's limit and the pod was killed. Credentials are now
+  fetched once per cluster and kept for half an hour (kubectl mints a fresh
+  token on each call through the GKE auth plugin), the pages run at most four
+  cluster reads at once, and a cluster whose credentials can't be fetched is
+  a "Couldn't reach the cluster" sentence on its row, not a row that never
+  loads.
+
 ## [v1.10.1] - 2026-12-16
 
 ### Fixed
