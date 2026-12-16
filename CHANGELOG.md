@@ -6,8 +6,27 @@ All notable changes to Gojira are documented here. The format loosely follows
 
 ## [Unreleased]
 
+### Added
+
+- **The Clusters page says whether Gojira can use each cluster.** Each row
+  checks itself when the page opens, the way a deploy reaches the cluster:
+  Reachable, or Can't use it with the likely cause ("Gojira couldn't reach it
+  in time…", "Gojira isn't allowed to do this on the cluster…") and the
+  tool's own words folded under it. It also says when the cluster's image
+  store doesn't exist yet. "Check again" re-runs the check for that row.
+
 ### Changed
 
+- **A failed setup step says the likely cause in plain words.** Under the step
+  that failed, the page leads with what most likely went wrong (Gojira's
+  Google Cloud account isn't allowed to do this; a Google Cloud service is
+  turned off; a quota is used up; the cluster didn't answer; GitHub refused)
+  and keeps what gcloud, kubectl or git printed behind "What the tool said".
+  A sentence Gojira wrote itself is shown as it is.
+- **Deleting an app says what goes.** With "Also delete its space on each
+  cluster" ticked, the confirmation says it deletes everything in it,
+  including any data the app keeps there; unticked, it says the app keeps
+  running and Gojira stops managing it. Both boxes still start ticked.
 - **Gojira's refusals and results are sentences a person can act on.** What
   the server says when it turns something down or finishes it (shown on the
   pages, and returned by the API) is in everyday words: "kobo isn't fully set

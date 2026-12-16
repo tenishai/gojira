@@ -133,7 +133,7 @@ def test_register_cluster_via_form(client):
     )
     assert r.status_code == 200
     assert "dev-gke" in r.text
-    assert "us-central1-docker.pkg.dev/proj-a/apps" in r.text  # AR defaulted
+    assert "us-central1-docker.pkg.dev/proj-a/apps" in r.text.replace("<wbr>", "")  # AR defaulted
 
 
 def test_connect_requires_cluster(client):

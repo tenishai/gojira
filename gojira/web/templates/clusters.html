@@ -9,12 +9,13 @@
   </div>
   {% if clusters %}
   <table>
-    <thead><tr><th>Cluster</th><th>Images stored in</th><th>Reached by</th><th>Resource tracking</th></tr></thead>
+    <thead><tr><th>Cluster</th><th>Status</th><th>Images stored in</th><th>Reached by</th><th>Resource tracking</th></tr></thead>
     <tbody>
       {% for c in clusters %}
       <tr>
         <td>{{ c.name }}<small>{{ c.gke_cluster }} · {{ c.gcp_project }} · {{ c.location }}</small></td>
-        <td class="mono" style="overflow-wrap:anywhere">{{ c.ar_repo }}</td>
+        {% set check = None %}{% include "_cluster_check.html" %}
+        <td class="mono">{{ c.ar_repo | breakable }}</td>
         <td>
           {{ words.access.get(c.access, c.access) }}
           <details>

@@ -4,6 +4,11 @@ way in the code and another way to the person reading the page. The code's
 names stay the code's; this module is the one place they turn into English.
 """
 
+import re
+from dataclasses import dataclass
+
+from markupsafe import Markup, escape
+
 from gojira.service import _ago, version_words
 
 # What each provisioning step does, as a sentence a stranger can read.
@@ -128,6 +133,72 @@ def step(name: str) -> str:
     return STEPS.get(name, name.replace("_", " ").capitalize())
 
 
+# What a failure most likely means, read from what the tool said: the first
+# pattern that matches wins, so the narrow ones come first. Who refused (the
+# cluster, GitHub or Google Cloud) is read from the tool that ran.
+_CAUSES: list[tuple[str, str, str]] = [  # (who, pattern, sentence); who "" = any
+    ("", r"not found or (?:the caller|you) do(?:es)? not have permission|does not exist or (?:you|the caller)",
+     "Either it doesn't exist or Gojira isn't allowed to see it. Check the names, and that Gojira's Google Cloud "
+     "account has access to the project."),
+    ("", r"SERVICE_DISABLED|has not been used in project|API has not been enabled|is disabled",
+     "A Google Cloud service this needs is turned off in the project."),
+    ("", r"BILLING_DISABLED|billing (?:is )?(?:not enabled|disabled)|billing account",
+     "Billing isn't turned on for the Google Cloud project."),
+    ("", r"quota exceeded|exceeded .*quota|insufficient .*quota|RESOURCE_EXHAUSTED",
+     "Google Cloud's limit (quota) for this is used up. Raise the limit or free some up, then try again."),
+    ("cluster", r"forbidden",
+     "Gojira isn't allowed to do this on the cluster. Someone who manages the cluster has to give Gojira's "
+     "account access."),
+    ("github", r"not accessible by integration|permission to .* denied|\b403\b|\b404\b",
+     "Gojira's GitHub App can't do this in the repository. Check that the app is installed on it."),
+    ("", r"permission_denied|does not have permission|permission .* denied|\b403\b|forbidden",
+     "Gojira's Google Cloud account isn't allowed to do this. Someone who manages the project has to grant it."),
+    ("", r"unauthorized|must be logged in|invalid_grant|reauthentication|bad credentials",
+     "Gojira's sign-in was refused."),
+    ("", r"unable to connect to the server|i/o timeout|connection refused|no such host|deadline exceeded"
+         r"|tls handshake timeout|timed out",
+     "Gojira couldn't reach it in time. It may be down, or its network may be closed to Gojira. "
+     "Try again in a few minutes."),
+    ("", r"already exists",
+     "Something with the same name already exists."),
+]
+# What a tool prints (raw, for whoever needs it) versus a sentence Gojira wrote.
+_TOOL = re.compile(r"^(?:gcloud|kubectl|crane|git|gh|clone|tags list)\b|\bfailed: ")
+
+
+def _who(error: str) -> str:
+    if error.startswith("kubectl") or "unable to connect to the server" in error.lower():
+        return "cluster"
+    if re.match(r"(?:git|gh|clone)\b", error) or "github" in error.lower() or "by integration" in error:
+        return "github"
+    return "cloud"
+
+
+@dataclass
+class Failure:
+    cause: str  # the likely cause in plain words, or ""
+    said: str   # Gojira's own sentence, shown as it is, or ""
+    raw: str    # a tool's output, folded under the plain words, or ""
+
+
+def failure(error: str) -> Failure:
+    """A failure as a person reads it: the likely cause first, and a tool's
+    raw output kept for whoever needs it, behind a fold."""
+    error = (error or "").strip()
+    who = _who(error)
+    cause = next((sentence for w, pattern, sentence in _CAUSES
+                  if w in ("", who) and re.search(pattern, error, re.IGNORECASE)), "")
+    if _TOOL.search(error):
+        return Failure(cause, "", error)
+    return Failure(cause, error, "")
+
+
+
+def breakable(path: str) -> Markup:
+    """A long path that wraps at its slashes, not mid-word."""
+    return Markup("/<wbr>").join(escape(part) for part in str(path or "").split("/"))
+
+
 def install(env) -> None:
     """Give a Jinja environment these words."""
     env.globals["words"] = {
@@ -139,3 +210,5 @@ def install(env) -> None:
     env.filters["step"] = step
     env.filters["ago"] = ago
     env.filters["earlier"] = earlier
+    env.filters["failure"] = failure
+    env.filters["breakable"] = breakable

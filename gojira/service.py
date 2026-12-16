@@ -164,6 +164,39 @@ def register_cluster(
     return cluster
 
 
+_AR = re.compile(r"^([a-z0-9-]+)-docker\.pkg\.dev/([^/]+)/([^/]+)$")
+
+
+@dataclass
+class ClusterCheck:
+    """Whether Gojira can work with a cluster now: reach it, and find its
+    image store. Each failure is what the tool said, for the page to explain."""
+
+    error: str = ""         # couldn't reach or read the cluster
+    images: str = ""        # "found", "missing", or "" when not checked
+    images_error: str = ""  # couldn't check the image store
+
+
+def check_cluster(cluster: Cluster, clients: ProvisionClients) -> ClusterCheck:
+    """Reach the cluster the way a deploy does (its credentials, then one
+    read), and look for its image store. Never raises: the Clusters page
+    asks this per row after it has rendered."""
+    check = ClusterCheck()
+    try:
+        clients.kubectl_for(cluster).namespace_exists("default")
+    except Exception as exc:
+        log.info("cluster %s: not reachable: %s", cluster.name, exc)
+        check.error = str(exc)[:600]
+    m = _AR.match(cluster.ar_repo or "")
+    if m:
+        location, project, repo = m.groups()
+        try:
+            check.images = "found" if clients.gcp.artifact_repo_exists(project, location, repo) else "missing"
+        except Exception as exc:
+            log.info("cluster %s: image store %s not checked: %s", cluster.name, cluster.ar_repo, exc)
+            check.images_error = str(exc)[:600]
+    return check
+
 def check_cluster_access(access: str) -> str:
     """The access mode as the DB takes it, or ValueError naming the choices."""
     if access not in CLUSTER_ACCESS:

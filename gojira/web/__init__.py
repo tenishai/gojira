@@ -121,6 +121,16 @@ def create_app(
             },
         )
 
+    @app.get("/clusters/{cluster_id}/check", response_class=HTMLResponse)
+    def cluster_check(cluster_id: int, request: Request, session: Session = Depends(get_session)):
+        # One cluster's Status cell: can Gojira reach it, and find its image
+        # store. Loaded after the page, so one slow cluster holds one cell.
+        c = session.get(models.Cluster, cluster_id)
+        if c is None:
+            raise HTTPException(404)
+        return TEMPLATES.TemplateResponse(request, "_cluster_check.html", {
+            "c": c, "check": service.check_cluster(c, request.app.state.clients)})
+
     @app.get("/gojira/card", response_class=HTMLResponse)
     def gojira_card(request: Request, poll: int = 0, session: Session = Depends(get_session)):
         # Gojira's own version card (issue #178): what runs here and what is
