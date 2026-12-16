@@ -6,6 +6,23 @@ All notable changes to Gojira are documented here. The format loosely follows
 
 ## [Unreleased]
 
+### Fixed
+
+- **The image is scanned before a release is tagged, not on the tag.** New
+  Go advisories land against an image that hasn't changed, and twice a tag
+  failed its scan and published no image (v1.7.0, v1.10.0). release.yml's dry
+  run (build, check, scan, publish nothing) now also runs on main every day,
+  and `make release` tags only a commit whose dry run passed in the last day,
+  starting one and waiting for it (about 10 minutes) when there is none.
+- **v1.10.0's image was never published**: its scan failed on four Go
+  advisories from 2026-12-08 (GO-2026-7037, 7038, 7051, 7052) in kubectl, the
+  GKE auth plugin and crane. Each is a denial of service against a program
+  that serves HTTP; in the image these are clients only, and no upstream
+  build carries the fixed Go yet (Cloud SDK 596.0.0 still doesn't), so
+  .grype.yaml waives each by name and binary, with the bump that removes it.
+  Install or upgrade to this release instead of v1.10.0; it carries the same
+  changes.
+
 ## [v1.10.0] - 2026-12-16
 
 ### Added

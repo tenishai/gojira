@@ -210,3 +210,9 @@ def test_release_publishes_the_image_only_from_a_tag():
     assert doc["env"]["IMAGE"] == "ghcr.io/${{ github.repository }}"
     checks = [s for s in jobs["release"]["steps"] if "reports the tagged version" in s.get("name", "")]
     assert checks and 'version("tenish-gojira")' in checks[0]["run"]
+
+
+def test_the_image_is_scanned_on_main_every_day():
+    """A new advisory against an unchanged image shows on a daily dry run, not on a tag."""
+    on = yaml.safe_load(RELEASE.read_text())[True]
+    assert on["schedule"] and on["schedule"][0]["cron"]

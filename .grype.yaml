@@ -19,6 +19,17 @@
 # bumping the crane pin in the Dockerfile to a release built on Go >= 1.26.9
 # and klauspost/compress >= 1.20.2.
 #
+# The December 2026 Go advisories (published 2026-12-08, fixed in Go 1.26.12 and
+# 1.27.5, golang.org/x/net 0.64.0): GO-2026-7037 (media-type parsing in
+# net/http), GO-2026-7038 (encoding/json error allocations), GO-2026-7051 (IDNA
+# in net/http) and GO-2026-7052 (ReverseProxy trailers). Each is a denial of
+# service against a program that serves HTTP or decodes JSON from strangers. In
+# this image kubectl, the GKE auth plugin (also from Cloud SDK, x/net 0.62) and
+# crane are clients only, talking to the cluster API, Google and registries
+# Gojira names; none serves. Cloud SDK 596.0.0 (newest on 2026-12-16) still
+# builds kubectl on Go 1.27.4, and crane v0.22.1 is still its newest release.
+# Removed by the same bumps as above, once those builds move to the fixed Go.
+#
 # Rules name a finding by its CVE and carry include-aliases. grype's database
 # holds one record per provider (the Go vulnerability database, GitHub, a
 # distribution) and reports whichever is primary that day, under that record's
@@ -78,4 +89,34 @@ ignore:
     package: {type: go-module, location: "/usr/local/bin/crane"}
   - include-aliases: true
     vulnerability: CVE-2026-116591  # GO-2026-6865
+    package: {type: go-module, location: "/usr/local/bin/crane"}
+  - include-aliases: true
+    vulnerability: CVE-2026-97048  # GO-2026-7037
+    package: {type: go-module, location: "/usr/lib/google-cloud-sdk/bin/kubectl*"}
+  - include-aliases: true
+    vulnerability: CVE-2026-97048  # GO-2026-7037
+    package: {type: go-module, location: "/usr/local/bin/crane"}
+  - include-aliases: true
+    vulnerability: CVE-2026-97050  # GO-2026-7038
+    package: {type: go-module, location: "/usr/lib/google-cloud-sdk/bin/kubectl*"}
+  - include-aliases: true
+    vulnerability: CVE-2026-97050  # GO-2026-7038
+    package: {type: go-module, location: "/usr/lib/google-cloud-sdk/bin/gke-gcloud-auth-plugin"}
+  - include-aliases: true
+    vulnerability: CVE-2026-97044  # GO-2026-7051
+    package: {type: go-module, location: "/usr/lib/google-cloud-sdk/bin/kubectl*"}
+  - include-aliases: true
+    vulnerability: CVE-2026-97044  # GO-2026-7051
+    package: {type: go-module, location: "/usr/lib/google-cloud-sdk/bin/gke-gcloud-auth-plugin"}
+  - include-aliases: true
+    vulnerability: CVE-2026-97044  # GO-2026-7051
+    package: {type: go-module, location: "/usr/local/bin/crane"}
+  - include-aliases: true
+    vulnerability: CVE-2026-97047  # GO-2026-7052
+    package: {type: go-module, location: "/usr/lib/google-cloud-sdk/bin/kubectl*"}
+  - include-aliases: true
+    vulnerability: CVE-2026-97047  # GO-2026-7052
+    package: {type: go-module, location: "/usr/lib/google-cloud-sdk/bin/gke-gcloud-auth-plugin"}
+  - include-aliases: true
+    vulnerability: CVE-2026-97047  # GO-2026-7052
     package: {type: go-module, location: "/usr/local/bin/crane"}
