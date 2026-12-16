@@ -2,8 +2,12 @@
 # with Workload Identity. The v0.1 backend shells out to git, gcloud, and
 # kubectl (with the GKE auth plugin), so the image carries all three. REST to
 # GitHub is httpx; no `gh` needed when running the GitHub App backend.
+#
+# The base comes from mirror.gcr.io, Google's copy of Docker Hub: the same digest,
+# without Docker Hub's sign-in and rate limits on shared CI runners (v1.10.2's
+# release could not pull from Docker Hub three times in a row).
 
-FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016 AS base
+FROM mirror.gcr.io/library/python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016 AS base
 COPY --from=ghcr.io/astral-sh/uv:0.12.0@sha256:606e70c71c852d03f611b1e56a195d08648507018a7057fab82c4974c4eae105 /uv /bin/uv
 
 ENV PYTHONUNBUFFERED=1 \
