@@ -221,7 +221,9 @@
   <h2>Delete this app</h2>
   <div class="card">
     <form method="post" action="/apps/{{ app.id }}/delete"
-          onsubmit="return confirm('Delete {{ app.name }} from Gojira? Untick a box first if you want to keep its space on the cluster or its cloud accounts.')">
+          onsubmit="return confirm(this.delete_namespaces.checked
+            ? 'Delete {{ app.name }}? This also deletes its space on each cluster and everything in it, including any data it keeps there.'
+            : 'Delete {{ app.name }} from Gojira? It keeps running on its clusters; Gojira stops managing it.')">
       <label style="display:flex;align-items:center;gap:8px;margin:0 0 12px">
         <input type="checkbox" name="delete_namespaces" value="1" checked style="width:auto">
         Also delete its space on each cluster (its Kubernetes namespaces)

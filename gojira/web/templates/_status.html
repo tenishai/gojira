@@ -41,7 +41,9 @@
       <div class="step">
         <span class="badge b-{{ s.status }}">{{ words.step_status.get(s.status, s.status) }}</span>
         <span class="name">{{ s.name | step }}{% if s.scope %} <span class="scope">· {{ s.scope }}</span>{% endif %}
-          {% if s.error %}<span class="detail err">{{ s.error }}</span>
+          {% if s.error %}{% set f = s.error | failure %}
+          {% if f.cause or f.said %}<span class="detail err">{{ f.cause }}{% if f.cause and f.said %} {% endif %}{{ f.said }}</span>{% endif %}
+          {% if f.raw %}<details class="detail"{% if not f.cause %} open{% endif %}><summary>What the tool said</summary><pre class="mono raw">{{ f.raw }}</pre></details>{% endif %}
           {% elif s.resource_ref %}<span class="detail mono">{{ s.resource_ref }}</span>{% endif %}</span>
       </div>
       {% endfor %}
