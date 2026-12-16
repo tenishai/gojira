@@ -6,6 +6,8 @@ All notable changes to Gojira are documented here. The format loosely follows
 
 ## [Unreleased]
 
+## [v1.10.2] - 2026-12-16
+
 ### Fixed
 
 - **Opening the apps list no longer runs Gojira out of memory.** Each row of
