@@ -6,6 +6,15 @@ All notable changes to Gojira are documented here. The format loosely follows
 
 ## [Unreleased]
 
+### Fixed
+
+- **A release builds without Docker Hub.** v1.10.2's image was never
+  published: Docker Hub refused GitHub's runners three times while the build
+  fetched its tools. The base image and the build tools' images now come from
+  `mirror.gcr.io`, Google's copy of Docker Hub, pinned to the same digests, so
+  the image is byte for byte what it was. v1.10.2 is on PyPI but has no image;
+  install or upgrade to this release instead.
+
 ## [v1.10.2] - 2026-12-16
 
 ### Fixed

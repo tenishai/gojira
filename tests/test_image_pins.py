@@ -11,7 +11,10 @@ takes the day's security releases; the comment above it says why).
 import re
 from pathlib import Path
 
+import yaml
+
 DOCKERFILE = Path(__file__).resolve().parents[1] / "Dockerfile"
+RELEASE = Path(__file__).resolve().parents[1] / ".github/workflows/release.yml"
 
 
 def _lines() -> list[str]:
@@ -28,6 +31,40 @@ def test_every_image_the_build_pulls_is_pinned_by_digest():
     assert external, "no external image found"
     for line in external:
         assert "@sha256:" in line, f"not pinned by digest: {line.strip()}"
+
+
+def _registry(ref: str) -> str:
+    """The registry an image reference pulls from; Docker Hub when none is named."""
+    first = ref.split("/")[0]
+    return first if "/" in ref and ("." in first or ":" in first) else "docker.io"
+
+
+def test_no_image_comes_from_docker_hub():
+    """Docker Hub refused the hosted runners' pulls on v1.10.2's tag (sign-in errors,
+    rate limits) and no image was published. Every image the release pulls, the
+    Dockerfile's base and the builder actions' own images, names a registry that
+    is not Docker Hub, pinned by digest."""
+    refs = []
+    for line in _lines():
+        m = re.match(r"\s*FROM\s+(\S+)", line) or re.search(r"COPY --from=(\S+)", line)
+        if m and m.group(1) not in ("base", "build"):
+            refs.append(m.group(1))
+    workflow = yaml.safe_load(RELEASE.read_text())
+    for job in workflow["jobs"].values():
+        for step in job.get("steps", []):
+            uses = step.get("uses", "")
+            opts = step.get("with") or {}
+            if uses.startswith("docker/setup-buildx-action@"):
+                image = re.search(r"image=(\S+)", opts.get("driver-opts", ""))
+                assert image, f"{job.get('name', 'a job')}: buildx pulls its builder from Docker Hub"
+                refs.append(image.group(1))
+            if uses.startswith("docker/setup-qemu-action@"):
+                assert "image" in opts, "qemu pulls binfmt from Docker Hub"
+                refs.append(opts["image"])
+    assert len(refs) >= 5, refs
+    for ref in refs:
+        assert _registry(ref) != "docker.io", f"pulled from Docker Hub: {ref}"
+        assert "@sha256:" in ref, f"not pinned by digest: {ref}"
 
 
 def test_the_google_packages_are_pinned_to_one_sdk_release():
