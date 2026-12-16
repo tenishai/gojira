@@ -6,6 +6,8 @@ All notable changes to Gojira are documented here. The format loosely follows
 
 ## [Unreleased]
 
+## [v1.10.3] - 2026-12-16
+
 ### Fixed
 
 - **A release builds without Docker Hub.** v1.10.2's image was never
