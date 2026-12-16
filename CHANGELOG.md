@@ -6,6 +6,8 @@ All notable changes to Gojira are documented here. The format loosely follows
 
 ## [Unreleased]
 
+## [v1.10.0] - 2026-12-16
+
 ### Added
 
 - **The Clusters page says whether Gojira can use each cluster.** Each row
