@@ -12,6 +12,7 @@ import re
 import shutil
 import tempfile
 import threading
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -82,6 +83,39 @@ def build_github_client(
     return GhCLI()
 
 
+class ClusterCredentials:
+    """kubectl contexts, one `gcloud get-credentials` per cluster, kept for
+    half an hour. The kubeconfig entry it writes mints a fresh token on every
+    kubectl call (the GKE auth plugin), so fetching it again on every read
+    only costs: each gcloud is a ~100 MB Python process taking seconds, and
+    the apps list reads every app's cluster at once (seventeen at once
+    OOM-killed prod Gojira's 1 GiB pod, 2026-12-16). Fetches run one at a
+    time. A change of how the cluster is reached fetches again."""
+
+    TTL_SECONDS = 1800
+
+    def __init__(self, gcp: GCPClient, clock: Callable[[], float] = time.monotonic):
+        self._gcp = gcp
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._known: dict[tuple[str, str, str], tuple[str, str, float]] = {}  # -> (access, context, until)
+
+    def context(self, cluster: Cluster) -> str:
+        key = (cluster.gcp_project, cluster.location, cluster.gke_cluster)
+        with self._lock:
+            known = self._known.get(key)
+            if known and known[0] == cluster.access and self._clock() < known[2]:
+                return known[1]
+            ctx = self._gcp.get_gke_credentials(*key, cluster.access)
+            self._known[key] = (cluster.access, ctx, self._clock() + self.TTL_SECONDS)
+            return ctx
+
+
+# How many cluster reads the pages run at once (the apps list asks one per
+# app, the Clusters page one per cluster); the rest wait their turn. Each is
+# a kubectl process (~50 MB) beside the web server in one pod.
+CLUSTER_READS = threading.BoundedSemaphore(4)
+
 @dataclass
 class ProvisionClients:
     """The three clients provision_app needs. Swap fakes in for tests."""
@@ -102,12 +136,10 @@ class ProvisionClients:
         session_factory: sessionmaker[Session] | None = None,
     ) -> "ProvisionClients":
         gcp = GcloudClient()
+        credentials = ClusterCredentials(gcp)
 
         def kubectl_for(cluster: Cluster) -> KubectlClient:
-            ctx = gcp.get_gke_credentials(
-                cluster.gcp_project, cluster.location, cluster.gke_cluster, cluster.access
-            )
-            return KubectlCLI(context=ctx)
+            return KubectlCLI(context=credentials.context(cluster))
 
         github = build_github_client(config or Config(), session_factory)
         own: Callable[[], KubectlClient] | None = None
@@ -183,7 +215,8 @@ def check_cluster(cluster: Cluster, clients: ProvisionClients) -> ClusterCheck:
     asks this per row after it has rendered."""
     check = ClusterCheck()
     try:
-        clients.kubectl_for(cluster).namespace_exists("default")
+        with CLUSTER_READS:
+            clients.kubectl_for(cluster).namespace_exists("default")
     except Exception as exc:
         log.info("cluster %s: not reachable: %s", cluster.name, exc)
         check.error = str(exc)[:600]
@@ -1440,11 +1473,12 @@ def _ago(ts: str, now: datetime | None = None) -> str:
     return "moments"
 
 
-def _running(app: App, env: Environment, kubectl: KubectlClient, upgrades: list[dict]) -> RunningView:
+def _running(app: App, env: Environment, clients: ProvisionClients, upgrades: list[dict]) -> RunningView:
     view = RunningView(environment=env.name)
     kind = "cronjob" if app.workload_class == "cron" else "deployment"
     try:
-        live = kubectl.get_resource(env.namespace, kind, app.name)
+        with CLUSTER_READS:
+            live = clients.kubectl_for(env.cluster).get_resource(env.namespace, kind, app.name)
     except Exception as exc:  # a cluster that does not answer is a sentence, not a 500
         view.error = f"Couldn't reach the cluster: {str(exc)[:200]}"
         return view
@@ -1516,7 +1550,7 @@ def running_view(session: Session, app_id: int, clients: ProvisionClients) -> li
     if app is None:
         raise KeyError(f"app {app_id} not found")
     upgrades = app_status(session, app_id).upgrades
-    return [_running(app, env, clients.kubectl_for(env.cluster), upgrades) for env in app.environments]
+    return [_running(app, env, clients, upgrades) for env in app.environments]
 
 
 def releases_view(session: Session, app_id: int, clients: ProvisionClients) -> ReleasesView:
