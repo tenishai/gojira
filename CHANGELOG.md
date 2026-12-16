@@ -6,6 +6,8 @@ All notable changes to Gojira are documented here. The format loosely follows
 
 ## [Unreleased]
 
+## [v1.10.1] - 2026-12-16
+
 ### Fixed
 
 - **The image is scanned before a release is tagged, not on the tag.** New
