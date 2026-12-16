@@ -26,6 +26,11 @@ case "$tool $*" in
     # gh applies the script's --jq itself; the fake answers what jq would:
     # the conclusion of the newest completed run, or nothing.
     echo "${CI_ANSWER-success}" ;;
+  "gh run list --commit aaaa0000aaaa0000 --workflow release.yml --limit 20 "*)
+    echo "${SCAN_RECENT-1}" ;;   # passing dry runs on this commit in the last day
+  "gh run list --commit aaaa0000aaaa0000 --workflow release.yml --event workflow_dispatch "*)
+    echo "${SCAN_RUN-777}" ;;    # the dry run the script started
+  "gh run watch "*) exit "${SCAN_EXIT:-0}" ;;
   "gh release create "*)
     # keep the notes the script handed over, so a test can read them
     prev=""; for a in "$@"; do [ "$prev" = "--notes-file" ] && cp "$a" "$CALLS.notes"; prev="$a"; done ;;
@@ -150,3 +155,28 @@ def test_an_empty_changelog_entry_means_generated_notes_only_and_a_warning(run):
     assert "gh release create v1.2.0 --title Gojira v1.2.0 --generate-notes" in calls
     assert _notes(tree) is None
     assert not any(c.startswith(("gh pr", "git checkout", "git commit")) for c in calls)
+
+
+def test_a_scan_that_passed_today_on_this_commit_is_enough(run):
+    done, calls, _ = run()
+    assert done.returncode == 0, done.stderr
+    assert not any(c.startswith(("gh workflow run", "gh run watch")) for c in calls)
+
+
+def test_without_one_the_script_scans_the_image_before_the_tag(run):
+    done, calls, _ = run(SCAN_RECENT="0")
+    assert done.returncode == 0, done.stderr
+    tag_at = calls.index("git tag -a v1.2.0 -m Gojira v1.2.0")
+    assert calls.index("gh workflow run release.yml --ref main") < calls.index("gh run watch 777 --exit-status") < tag_at
+
+
+def test_an_image_that_fails_its_scan_is_never_tagged(run):
+    done, calls, _ = run(SCAN_RECENT="0", SCAN_EXIT="1")
+    assert done.returncode == 2 and "failed its scan" in done.stderr and "gh run view 777" in done.stderr
+    assert not any(c.startswith(("git tag", "git push", "gh release")) for c in calls)
+
+
+def test_a_scan_that_never_starts_is_a_refusal(run):
+    done, calls, _ = run(SCAN_RECENT="0", SCAN_RUN="", RELEASE_POLL_SECONDS="0")
+    assert done.returncode == 2 and "did not start" in done.stderr
+    assert not any(c.startswith(("git tag", "git push", "gh release")) for c in calls)

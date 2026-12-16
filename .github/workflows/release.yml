@@ -25,6 +25,10 @@
 # A dry run, from a branch or a pull request that touches the image, builds both images,
 # checks and scans, and publishes nothing:
 #   gh workflow run release.yml --ref main
+# The dry run also runs on main every day. New advisories land against an image that has
+# not changed (v1.7.0 and v1.10.0 each failed the scan on their tag), so a red daily run
+# says so before anyone tags; scripts/release.sh will not tag a commit without a passing
+# dry run from the last day, and starts one when there is none.
 name: release
 on:
   push:
@@ -34,6 +38,8 @@ on:
   pull_request:
     paths: [Dockerfile, .dockerignore, pyproject.toml, uv.lock, .github/workflows/release.yml, .grype.yaml]
   workflow_dispatch:
+  schedule:
+    - cron: "17 6 * * *"  # daily, on main: a dry run, so a new advisory shows before a tag
 permissions:
   contents: read
 concurrency:

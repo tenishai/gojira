@@ -6,7 +6,9 @@
 # One run. The version lives in the tag and nowhere on main (pyproject.toml
 # reads it from git at build time, issue #169), so there is no bump to merge:
 #   1. refuses unless on main, with no tracked changes, at origin/main, the tag
-#      absent here and on origin, and CI green on this very commit
+#      absent here and on origin, and CI green on this very commit; then the
+#      image must pass its scan: a release.yml dry run on this commit that
+#      passed in the last day, or one this script starts and waits for
 #   2. tags that commit, pushes the tag, publishes the GitHub release with
 #      generated notes
 # Nothing here pushes to main. The pushed tag runs .github/workflows/pypi.yml,
@@ -56,6 +58,32 @@ ci="$(gh run list --commit "$head" --workflow ci.yaml --json status,conclusion \
   echo "error: CI has not passed on ${head:0:12} (${ci:-no completed run}); wait for it, or fix it, before tagging" >&2
   exit 2
 }
+
+# The image must pass its scan before the tag, not on it: advisories land every
+# week against an image that has not changed, and a tag whose scan fails
+# publishes no image (v1.7.0, v1.10.0). release.yml's dry run on main builds,
+# checks and scans exactly what the tag would; a pass on this commit from the
+# last day is enough, else one is started here and waited for (~10 minutes).
+recent_scan="$(gh run list --commit "$head" --workflow release.yml --limit 20 --json conclusion,createdAt \
+  --jq '[.[] | select(.conclusion == "success" and (now - (.createdAt | fromdateiso8601)) < 86400)] | length' \
+  2>/dev/null || true)"
+if [ "${recent_scan:-0}" = "0" ]; then
+  echo "scanning the image at ${head:0:12} before tagging (release.yml dry run, about 10 minutes)…"
+  gh workflow run release.yml --ref main
+  scan_run=""
+  for _ in $(seq 1 30); do
+    scan_run="$(gh run list --commit "$head" --workflow release.yml --event workflow_dispatch --limit 1 \
+      --json databaseId,status --jq '.[] | select(.status != "completed") | .databaseId' 2>/dev/null || true)"
+    [ -n "$scan_run" ] && break
+    sleep "${RELEASE_POLL_SECONDS:-5}"
+  done
+  [ -n "$scan_run" ] || { echo "error: the scan run did not start; see gh run list --workflow release.yml" >&2; exit 2; }
+  gh run watch "$scan_run" --exit-status >/dev/null || {
+    echo "error: the image failed its scan (or its build) on ${head:0:12}; nothing is tagged." >&2
+    echo "       see: gh run view $scan_run --log-failed" >&2
+    exit 2
+  }
+fi
 
 # The notes: one CHANGELOG section, by heading. Blank means "nothing written".
 changelog_section() {  # $1 = the heading text, e.g. "## [v1.6.0]" or "## [Unreleased]"

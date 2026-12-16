@@ -14,6 +14,11 @@ script does the steps, this file is the checklist around it.
 2. **Wait for CI on the commit you will tag.** `make release` refuses a commit
    whose `ci` run has not passed: the tag is permanent, so the commit under it
    is one CI judged.
+   It also wants the image scanned on that commit: a release.yml dry run that
+   passed in the last day (one runs on main every morning). Without one,
+   `make release` starts it and waits, about 10 minutes, and tags only if it
+   passes. A red daily run means a new advisory: fix it or waive it in
+   `.grype.yaml` before releasing.
 3. **Release:** from a clean checkout of `main` at `origin/main`,
    `make release VERSION=vX.Y.Z`. It refuses off `main`, with tracked changes,
    behind `origin/main`, for a tag that exists here or on origin, or without a
