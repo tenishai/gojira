@@ -28,6 +28,8 @@ class FakeGCPClient(GCPClient):
         self.project_bindings = set(e.get("project_bindings", []))  # (project, member, role)
         self.artifact_repos = set(e.get("artifact_repos", []))
         self.dns_access = set(e.get("dns_access", []))  # (project, location, cluster)
+        self.autopilot = set(e.get("autopilot", []))  # (project, location, cluster)
+        self.repo_bindings = set(e.get("repo_bindings", []))  # (project, location, repo, member, role)
         self.cred_access: dict[str, str] = {}  # cluster -> access mode of the last get_gke_credentials
         self.app_images = {k: list(v) for k, v in e.get("app_images", {}).items()}  # "{ar_repo}/{name}" -> [digests]
         self.image_digests = dict(e.get("image_digests", {}))  # "image:tag" -> "sha256:..."
@@ -134,6 +136,16 @@ class FakeGCPClient(GCPClient):
         self.calls.append(f"get_creds:{cluster}")
         self.cred_access[cluster] = access
         return f"gke_{project}_{location}_{cluster}"
+
+    def cluster_is_autopilot(self, project, location, cluster):
+        return (project, location, cluster) in self.autopilot
+
+    def repo_has_binding(self, project, location, repo, member, role):
+        return (project, location, repo, member, role) in self.repo_bindings
+
+    def add_repo_binding(self, project, location, repo, member, role):
+        self.calls.append(f"repo_bind:{project}/{repo}:{member}:{role}")
+        self.repo_bindings.add((project, location, repo, member, role))
 
     def dns_access_enabled(self, project, location, cluster):
         return (project, location, cluster) in self.dns_access

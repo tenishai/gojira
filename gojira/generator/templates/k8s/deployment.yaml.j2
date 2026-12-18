@@ -55,6 +55,20 @@ spec:
       tolerations:
         - { key: kubernetes.io/arch, operator: Equal, value: arm64, effect: NoSchedule }
 {% endif %}
+{% if spec.bundle_fetched %}
+      # Autopilot refuses an image volume, so the bundle is fetched into /bundle
+      # before the app starts, as the pod's own identity, on every start.
+      initContainers:
+        - name: bundle
+          image: {{ bundle_fetcher }}
+          command: ["/busybox/sh", "-c", "set -eo pipefail; gcrane export \"$BUNDLE\" - | tar -xf - -C /bundle"]
+          env:
+            - name: BUNDLE
+              value: {{ spec.bundle_image }}
+          volumeMounts:
+            - name: bundle
+              mountPath: /bundle
+{% endif %}
       containers:
         - name: app
           image: gojira-app
@@ -163,7 +177,10 @@ spec:
 {% endif %}
 {% if spec.data_mount or spec.config_mounts or spec.secret_mounts or spec.bundle_image %}
       volumes:
-{% if spec.bundle_image %}
+{% if spec.bundle_fetched %}
+        - name: bundle
+          emptyDir: {}
+{% elif spec.bundle_image %}
         - name: bundle
           image:
             reference: {{ spec.bundle_image }}

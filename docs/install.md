@@ -352,15 +352,17 @@ sets storage limits itself. The capture PR records them too.
   ServiceAccount, an ExternalSecret) goes beside the contract as
   `base_files: {"pvc.yaml": "<text>"}`, namespaced objects only.
 - **Files beside the image** (`bundle_image: <registry>/<path>:<tag>`): an
-  OCI image mounted read-only at `/bundle` as an image volume, so a change
-  to those files is a publish and a restart, not a build. Needs Kubernetes
-  1.35 or newer (image volumes are on by default from 1.35; an older cluster
-  rejects the Deployment when it is applied, loudly). Proven on GKE Standard;
-  on Autopilot, dry-run the rendered Deployment server-side before an app
-  relies on it, since Autopilot restricts volume types and does not list this
-  one either way. The node pulls the image with its own credentials on every
-  pod start, so the registry is a start-time dependency: while it is
-  unreachable, a pod that restarts cannot come back.
+  OCI image whose files appear read-only at `/bundle`, so a change to those
+  files is a publish and a restart, not a build. On GKE Standard the node
+  mounts it as an image volume with its own credentials (Kubernetes 1.35 or
+  newer; an older cluster rejects the Deployment when it is applied, loudly).
+  Autopilot refuses image volumes, so there a container that runs first
+  (Google's `gcrane`, pinned by digest) copies the files into `/bundle`,
+  signing in as the app's own identity; Gojira grants that identity
+  `roles/artifactregistry.reader` on the image's repository, so the repository
+  must be one Gojira can manage. Either way the files are fetched on every pod
+  start, so the registry is a start-time dependency: while it is unreachable,
+  a pod that restarts cannot come back.
 
 What you have now is the whole install. Secrets are Kubernetes Secrets you
 create in the app's namespace (`secrets_from` names them), and sizing runs

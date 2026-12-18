@@ -68,6 +68,11 @@ GOLDEN_CASES = {
     # issue #108: a published image is copied into the install's registry, not built
     "image": make_spec(app="clips-published", multiproject=True, published_image="ghcr.io/example/clips:1.4.0",
                        releases="ghcr.io/example/clips"),  # issue #182: where the app page looks for newer ones
+    # An agent on Autopilot: its bundle is fetched by a container that runs first (2026-12-18)
+    "bundle-autopilot": make_spec(
+        app="clips-agent", workload_class="agent", bundle_image="us-central1-docker.pkg.dev/example-project/apps/bundles/clips-agent:current",
+        environments=[e.model_copy(update={"autopilot": True}) for e in _envs("clips-agent")],
+    ),
 }
 
 

@@ -1,7 +1,7 @@
 ---
 card: arch-card:gojira-observe-noto
-updated: 2026-12-13
-anchor: gojira/steps.py sha=d9e3de9e2cc9222ea8a84632166c18eadbec65b5
+updated: 2026-12-18
+anchor: gojira/steps.py sha=3ca8dcacf15658344b1db21506a25387c3540c18
 anchor: gojira/web/metrics.py sha=77176d6ce0984db7bfb1f165a59f5299cd19b2a1
 ---
 # observe-noto — the cross-repo contract with sibling repo noto (named argus until 2026-10-12)

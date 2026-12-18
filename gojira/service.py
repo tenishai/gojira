@@ -182,6 +182,7 @@ def register_cluster(
             log.info("enabling DNS-based control-plane access on %s", gke_cluster)
             gcp.enable_dns_access(gcp_project, location, gke_cluster)
         gcp.get_gke_credentials(gcp_project, location, gke_cluster, access)
+    autopilot = gcp.cluster_is_autopilot(gcp_project, location, gke_cluster) if gcp is not None else None
     cluster = Cluster(
         name=name,
         gcp_project=gcp_project,
@@ -189,6 +190,7 @@ def register_cluster(
         gke_cluster=gke_cluster,
         ar_repo=ar_repo or default_ar_repo(gcp_project, location),
         access=access,
+        autopilot=autopilot,
     )
     session.add(cluster)
     session.commit()
@@ -406,6 +408,16 @@ def run_provision(
     )
 
 
+# One provision per app at a time. A press while one runs asks for one more
+# run after it, so the newest settings are what lands: two at once applied the
+# same objects together and one failed with AlreadyExists (a contract PUT a few
+# seconds after its POST, the trial of 2026-12-17).
+_PROVISIONS_LOCK = threading.Lock()
+# Keyed by (database, app id): one per app in a running Gojira; tests open many.
+_PROVISIONS: dict[tuple[object, int], threading.Thread] = {}  # -> the thread running it
+_PROVISION_AGAIN: set[tuple[object, int]] = set()            # pressed again while running
+
+
 def start_provision(
     session_factory: sessionmaker[Session],
     app_id: int,
@@ -413,19 +425,36 @@ def start_provision(
     config: Config | None = None,
 ) -> threading.Thread:
     """Kick provisioning in a daemon thread with its own session. Returns the
-    thread (tests can join it). Failures are logged; status lands in the ledger."""
+    thread (tests can join it); while one already runs for this app, that
+    thread, which then runs once more when it is done. Failures are logged;
+    status lands in the ledger."""
     clients = clients or ProvisionClients.real()
+    key = (session_factory, app_id)
 
     def worker():
-        with session_factory() as s:
-            app = s.get(App, app_id)
-            try:
-                run_provision(s, app, clients, config)
-            except Exception:
-                log.exception("provision thread failed for app %s", app_id)
+        while True:
+            with session_factory() as s:
+                app = s.get(App, app_id)
+                try:
+                    run_provision(s, app, clients, config)
+                except Exception:
+                    log.exception("provision thread failed for app %s", app_id)
+            with _PROVISIONS_LOCK:
+                if key not in _PROVISION_AGAIN:
+                    _PROVISIONS.pop(key, None)
+                    return
+                _PROVISION_AGAIN.discard(key)
+            log.info("provisioning app %s again: its settings changed while it ran", app_id)
 
-    t = threading.Thread(target=worker, name=f"provision-{app_id}", daemon=True)
-    t.start()
+    with _PROVISIONS_LOCK:
+        running = _PROVISIONS.get(key)
+        if running is not None:
+            _PROVISION_AGAIN.add(key)
+            log.info("app %s is provisioning; it runs once more when done", app_id)
+            return running
+        t = threading.Thread(target=worker, name=f"provision-{app_id}", daemon=True)
+        _PROVISIONS[key] = t
+        t.start()
     return t
 
 

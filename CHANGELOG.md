@@ -6,6 +6,33 @@ All notable changes to Gojira are documented here. The format loosely follows
 
 ## [Unreleased]
 
+### Added
+
+- **Agents run on Autopilot clusters.** An agent's own files (`bundle_image:`)
+  reach `/bundle` as an image the node attaches, which Autopilot refuses, so an
+  agent there never started. On Autopilot a small container now fetches the
+  files into `/bundle` before the agent starts, signing in as the agent itself,
+  and Gojira lets that identity read the files' repository. Gojira asks Google
+  whether a cluster is Autopilot when it is added, and at the next provision
+  for a cluster added earlier. Standard clusters keep the image as before.
+
+### Fixed
+
+- **A role turns on the API it needs.** An app asking for
+  `roles/aiplatform.user` got "Vertex AI API has not been used in project …"
+  until someone turned the API on by hand. Granting a role now turns on its
+  API in that project (Vertex AI, Cloud Storage, Secret Manager, Pub/Sub,
+  BigQuery, Cloud SQL and a few more).
+- **Settings sent twice in quick succession no longer collide.** A contract
+  sent again while the first was still deploying started a second deploy
+  beside it, and one failed with "already exists". Gojira now runs one deploy
+  per app at a time and runs once more afterwards with the newest settings.
+
+### Upgrading
+
+- Gojira adds a column to its clusters table at startup, as before; nothing to
+  do by hand.
+
 ## [v1.10.3] - 2026-12-16
 
 ### Fixed

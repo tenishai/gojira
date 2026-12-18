@@ -22,7 +22,7 @@ from dataclasses import dataclass
 import yaml
 from pathlib import Path
 
-from gojira.gcp import GCPClient, owners_in_condition
+from gojira.gcp import GCPClient, GCPError, owners_in_condition
 from gojira.generator import (
     CLUSTER_SCOPED_KINDS,
     EnvSpec,
@@ -1156,6 +1156,9 @@ def build_spec(ctx: ProvisionContext, gcp: GCPClient) -> GeneratorSpec:
     env_specs: list[EnvSpec] = []
     for env in ordered:
         cluster = env.cluster
+        if cluster.autopilot is None:
+            # Registered before Gojira asked; Google answers once and the row keeps it.
+            cluster.autopilot = gcp.cluster_is_autopilot(cluster.gcp_project, cluster.location, cluster.gke_cluster)
         n = Names.for_project(ctx.app, cluster.gcp_project, cluster.ar_repo)
         p = plan[env.id]
         env_specs.append(
@@ -1168,6 +1171,7 @@ def build_spec(ctx: ProvisionContext, gcp: GCPClient) -> GeneratorSpec:
                 gke_cluster=cluster.gke_cluster,
                 ar_repo=cluster.ar_repo,
                 access=cluster.access,
+                autopilot=bool(cluster.autopilot),
                 wif_provider=n.wif_provider_name(gcp.project_number(cluster.gcp_project)),
                 gsa_email=n.gsa_email,
                 copy_from=p.copy_from.name if p.copy_from else None,
@@ -1454,10 +1458,42 @@ class EnsureRunIdentity:
         )
 
 
+# The Google API a role is useless without, by the role's service prefix
+# (roles/<prefix>.<name>). A role whose API is off grants nothing the pod can
+# use: on the trial of 2026-12-17 an agent with roles/aiplatform.user got
+# "Vertex AI API has not been used in project … or it is disabled" until a
+# person turned it on by hand. A prefix not listed here is left alone.
+ROLE_APIS = {
+    "aiplatform": "aiplatform.googleapis.com",
+    "bigquery": "bigquery.googleapis.com",
+    "cloudkms": "cloudkms.googleapis.com",
+    "cloudsql": "sqladmin.googleapis.com",
+    "cloudtrace": "cloudtrace.googleapis.com",
+    "datastore": "datastore.googleapis.com",
+    "errorreporting": "clouderrorreporting.googleapis.com",
+    "logging": "logging.googleapis.com",
+    "monitoring": "monitoring.googleapis.com",
+    "pubsub": "pubsub.googleapis.com",
+    "secretmanager": "secretmanager.googleapis.com",
+    "storage": "storage.googleapis.com",
+}
+
+
+def apis_for_roles(roles) -> list[str]:
+    """The APIs these roles need turned on, sorted, each once."""
+    apis = set()
+    for role in roles:
+        prefix = role.removeprefix("roles/").split(".")[0]
+        if prefix in ROLE_APIS:
+            apis.add(ROLE_APIS[prefix])
+    return sorted(apis)
+
+
 class GrantRunRoles:
-    """identity.gcp_roles on each environment's project, for the pod's GSA.
-    Every role must be on the install's allowlist (iam.grantable_roles) —
-    a security boundary, so a role off the list fails the provision."""
+    """identity.gcp_roles on each environment's project, for the pod's GSA,
+    with the API behind each role turned on there (ROLE_APIS). Every role must
+    be on the install's allowlist (iam.grantable_roles) — a security boundary,
+    so a role off the list fails the provision."""
 
     name = "grant_run_roles"
     rechecks = True
@@ -1476,6 +1512,11 @@ class GrantRunRoles:
         grants = sorted({(e.project, spec.run_gsa(e), r) for e in spec.environments for r in ident.gcp_roles})
         return spec, ident, grants
 
+    @staticmethod
+    def _apis(grants) -> list[tuple[str, str]]:
+        """(project, api) for every role's API in every project it is granted in."""
+        return sorted({(p, api) for p, _, r in grants for api in apis_for_roles([r])})
+
     def check(self, ctx: ProvisionContext) -> str | None:
         spec, ident, grants = self._plan(ctx)
         if ident is None:
@@ -1483,7 +1524,9 @@ class GrantRunRoles:
         if not grants:
             return "no roles asked for"
         gcp = _gcp(ctx)
-        if all(gcp.project_has_binding(p, f"serviceAccount:{g}", r) for p, g, r in grants):
+        if all(gcp.project_has_binding(p, f"serviceAccount:{g}", r) for p, g, r in grants) and all(
+            gcp.api_enabled(p, api) for p, api in self._apis(grants)
+        ):
             _record_identity(ctx, roles=sorted(ident.gcp_roles))
             return ", ".join(sorted({r for _, _, r in grants}))
         return None
@@ -1491,6 +1534,9 @@ class GrantRunRoles:
     def apply(self, ctx: ProvisionContext) -> str:
         spec, ident, grants = self._plan(ctx)
         gcp = _gcp(ctx)
+        for project, api in self._apis(grants):
+            if not gcp.api_enabled(project, api):
+                gcp.enable_api(project, api)
         for project, gsa, role in grants:
             if not gcp.project_has_binding(project, f"serviceAccount:{gsa}", role):
                 gcp.add_project_binding(project, f"serviceAccount:{gsa}", role)
@@ -1534,6 +1580,71 @@ class BindRunWorkloadIdentity:
                 gcp.add_sa_binding(project, gsa, member, self.role)
         _record_identity(ctx, bindings=[list(b) for b in bindings])
         return ", ".join(m for _, _, m in bindings)
+
+
+_PKG_DEV = re.compile(r"^([a-z0-9-]+)-docker\.pkg\.dev/([^/]+)/([^/@:]+)/")
+BUNDLE_READER_ROLE = "roles/artifactregistry.reader"
+
+
+class GrantBundleRead:
+    """Where the bundle is fetched by the pod (GeneratorSpec.bundle_fetched,
+    an Autopilot cluster): read on the bundle's Artifact Registry repository
+    for the identity the pod runs as — its Google service account when the
+    contract declares one, otherwise its Kubernetes ServiceAccount's own
+    Workload Identity principal. An image volume needs none of this: the node
+    pulls it with its own credentials. A bundle outside Artifact Registry is
+    left alone (a public image needs no grant)."""
+
+    name = "grant_bundle_read"
+    rechecks = True  # bundle_image, identity or a cluster may change on a live app
+
+    def _plan(self, ctx: ProvisionContext) -> tuple[str, list[tuple[str, str, str, str]]]:
+        """(why nothing to do, or "") and (project, location, repo, member) per environment."""
+        spec = _app_spec(ctx)
+        if not spec.bundle_fetched:
+            return "the bundle is mounted by the node" if spec.bundle_image else "no bundle", []
+        m = _PKG_DEV.match(spec.bundle_image)
+        if not m:
+            return "the bundle is not in Artifact Registry", []
+        location, project, repo = m.groups()
+        gcp = _gcp(ctx)
+        grants = []
+        for env in spec.environments:
+            if spec.identity:
+                member = f"serviceAccount:{spec.run_gsa(env)}"
+            else:
+                member = (
+                    f"principal://iam.googleapis.com/projects/{gcp.project_number(env.project)}"
+                    f"/locations/global/workloadIdentityPools/{env.project}.svc.id.goog"
+                    f"/subject/ns/{env.namespace}/sa/{spec.ksa_name or 'default'}"
+                )
+            grants.append((project, location, repo, member))
+        return "", sorted(set(grants))
+
+    def check(self, ctx: ProvisionContext) -> str | None:
+        why, grants = self._plan(ctx)
+        if why:
+            return why
+        gcp = _gcp(ctx)
+        if all(gcp.repo_has_binding(p, loc, r, mem, BUNDLE_READER_ROLE) for p, loc, r, mem in grants):
+            return ", ".join(mem for *_, mem in grants)
+        return None
+
+    def apply(self, ctx: ProvisionContext) -> str:
+        _, grants = self._plan(ctx)
+        gcp = _gcp(ctx)
+        for project, location, repo, member in grants:
+            if gcp.repo_has_binding(project, location, repo, member, BUNDLE_READER_ROLE):
+                continue
+            try:
+                gcp.add_repo_binding(project, location, repo, member, BUNDLE_READER_ROLE)
+            except GCPError as exc:
+                raise IdentityRefused(
+                    f"Gojira could not let {ctx.app.name} read its files in {location}-docker.pkg.dev/"
+                    f"{project}/{repo}: {exc}. Gojira needs to manage that repository's permissions, "
+                    f"or someone who can grants {BUNDLE_READER_ROLE} on it to {member}."
+                ) from exc
+        return ", ".join(mem for *_, mem in grants)
 
 
 class BindClusterRoles:
@@ -1947,11 +2058,11 @@ def per_app_steps(app: App | None = None) -> list[Step]:
     if app is not None and not app.has_repo:
         return [
             WriteContract(), GenerateArtifacts(),
-            EnsureRunIdentity(), GrantRunRoles(), BindRunWorkloadIdentity(), BindClusterRoles(),
-            LabelNamespaces(), DeployContract(),
+            EnsureRunIdentity(), GrantRunRoles(), BindRunWorkloadIdentity(), GrantBundleRead(),
+            BindClusterRoles(), LabelNamespaces(), DeployContract(),
         ]
     return [
         PrepareWorkdir(), GenerateArtifacts(),
-        EnsureRunIdentity(), GrantRunRoles(), BindRunWorkloadIdentity(), BindClusterRoles(),
-        LabelNamespaces(), SetRepoVariables(), OpenSetupPr(), MergeSetupPr(),
+        EnsureRunIdentity(), GrantRunRoles(), BindRunWorkloadIdentity(), GrantBundleRead(),
+        BindClusterRoles(), LabelNamespaces(), SetRepoVariables(), OpenSetupPr(), MergeSetupPr(),
     ]

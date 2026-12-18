@@ -31,6 +31,7 @@ STEPS = {
     "ensure_run_identity": "Create the account it runs as",
     "grant_run_roles": "Give it the cloud permissions it asked for",
     "bind_run_workload_identity": "Let it use that account",
+    "grant_bundle_read": "Let it read its own files from the image store",
     "bind_cluster_roles": "Give it the cluster permissions it asked for",
     "label_namespaces": "Tag its space on the cluster",
     "set_repo_variables": "Save its deploy settings in the repository",
