@@ -6,6 +6,8 @@ All notable changes to Gojira are documented here. The format loosely follows
 
 ## [Unreleased]
 
+## [v1.10.4] - 2026-12-18
+
 ### Added
 
 - **Agents run on Autopilot clusters.** An agent's own files (`bundle_image:`)
