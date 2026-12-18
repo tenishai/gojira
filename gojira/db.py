@@ -83,6 +83,10 @@ def init_db(engine) -> None:
         with engine.begin() as conn:
             conn.execute(text("ALTER TABLE clusters ADD COLUMN access VARCHAR(16) NOT NULL DEFAULT 'dns'"))
         log.info("migrated clusters table: added access")
+    if "autopilot" not in cluster_cols:
+        with engine.begin() as conn:
+            conn.execute(text("ALTER TABLE clusters ADD COLUMN autopilot BOOLEAN"))
+        log.info("migrated clusters table: added autopilot")
     log.info("database initialized")
 
 

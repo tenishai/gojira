@@ -44,6 +44,16 @@ STOP_PAUSE_MAX = 300
 # Kubernetes' own default grace period, which the stop pause is added to.
 DEFAULT_GRACE_SECONDS = 30
 ARCHES = ("amd64", "arm64")
+
+# What fetches an agent's bundle on a cluster that refuses an image volume
+# (Autopilot): Google's gcrane, which signs in as the pod's own identity, in
+# the build that carries a shell and tar. Pinned by digest: the project
+# publishes `debug` as a moving tag only (checked 2026-12-18; gcrane 8a72a424,
+# amd64 and arm64).
+BUNDLE_FETCHER = (
+    "gcr.io/go-containerregistry/gcrane"
+    "@sha256:af38137800c3f26df6a80abde9176f88739b81e3e0dc4d80ed5f38be9d3b39dd"
+)
 # The kustomize the generated workflow fetches onto a runner that has none
 # (GitHub's hosted runners carry their own). Version and the sha256 of each
 # linux tarball from the release's checksums.txt; bump both together.
@@ -146,6 +156,9 @@ class EnvSpec(BaseModel):
     # endpoint IP, from a runner inside the cluster's network). The cluster's
     # registration says which (models.Cluster.access).
     access: str = "dns"
+    # GKE runs the nodes (Autopilot), which refuses an image volume: an agent's
+    # files then come from a container that runs first (models.Cluster.autopilot).
+    autopilot: bool = False
     wif_provider: str        # full resource name of the WIF provider
     gsa_email: str
     copy_from: str | None = None  # env name to crane-copy from; None = build
@@ -459,6 +472,12 @@ def infer_app_needs(deployment_text: str) -> dict:
         if isinstance(m, dict) and m.get("name") in image_by_volume and m.get("mountPath") == "/bundle":
             needs["bundle_image"] = image_by_volume[m["name"]]
             break
+    for init in pod.get("initContainers") or []:
+        # The Autopilot shape: a container named bundle fetches $BUNDLE first.
+        if isinstance(init, dict) and init.get("name") == "bundle":
+            ref = next((e.get("value") for e in init.get("env") or [] if e.get("name") == "BUNDLE"), "")
+            if ref:
+                needs["bundle_image"] = str(ref)
     configs = [
         e["configMapRef"]["name"]
         for e in c0.get("envFrom") or []
@@ -626,6 +645,7 @@ class GeneratorSpec(BaseModel):
     # its image-pull credentials and refreshed on every pod start (Kubernetes image volume,
     # pullPolicy Always). A room's agent bundle travels this way so a change to it is a
     # restart, not a build, and the pod holds no registry credential (tenishai/kobo#434).
+    # On Autopilot (no image volumes) it is fetched instead: see `bundle_fetched`.
     bundle_image: str = ""
     config_from: list[str] = []  # envFrom ConfigMaps — non-secret config
     service_account: str = ""
@@ -716,6 +736,16 @@ class GeneratorSpec(BaseModel):
         if not self.identity:
             return ""
         return self.identity.gsa or f"{self.app}-run@{env.project}.iam.gserviceaccount.com"
+
+    @property
+    def bundle_fetched(self) -> bool:
+        """The bundle is fetched into /bundle by a container that runs first,
+        not mounted as an image volume: some environment's cluster is Autopilot,
+        which refuses image volumes. The fetch works on any cluster, and the
+        Deployment is shared by every environment, so one Autopilot cluster
+        decides for all. The pod reads the bundle as its own identity, which
+        GrantBundleRead lets read the bundle's repository."""
+        return bool(self.bundle_image) and any(e.autopilot for e in self.environments)
 
     @property
     def effective_arch(self) -> str:
@@ -1266,6 +1296,7 @@ def render(spec: GeneratorSpec) -> dict[str, str]:
         "retired": retired_objects(spec, cls),
         "stop_pause": stop_pause,
         "grace": DEFAULT_GRACE_SECONDS + stop_pause,
+        "bundle_fetcher": BUNDLE_FETCHER,
     }
 
     files: dict[str, str] = {}

@@ -59,6 +59,12 @@ class Cluster(Base):
     # IP, for an install whose runners and operators sit inside the cluster's
     # network, so the control plane stays closed to the internet (2026-11-18).
     access: Mapped[str] = mapped_column(String(16), default="dns", server_default="dns")
+    # Whether GKE runs the cluster's nodes for you (Autopilot). Autopilot
+    # refuses some pod shapes, an image volume among them, so an agent's files
+    # are fetched by a container that runs first instead (2026-12-18). NULL =
+    # not asked yet: Google answers at registration, or at the next provision
+    # for a cluster registered before this column.
+    autopilot: Mapped[bool | None] = mapped_column(default=None, nullable=True)
     created_at: Mapped[datetime] = mapped_column(default=utcnow, server_default=func.now())
 
     environments: Mapped[list["Environment"]] = relationship(back_populates="cluster")

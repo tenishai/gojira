@@ -1,7 +1,7 @@
 ---
 card: arch-card:gojira-provisioner-steps
-updated: 2026-12-13
-anchor: gojira/steps.py sha=d9e3de9e2cc9222ea8a84632166c18eadbec65b5
+updated: 2026-12-18
+anchor: gojira/steps.py sha=3ca8dcacf15658344b1db21506a25387c3540c18
 ---
 # provisioner-steps — the idempotent scoped step engine (Deploy loop)
 
@@ -17,7 +17,7 @@ OPS / FLOW: `provision_app` runs four engine passes, each over its own
 once per distinct GCP project (`steps.per_project_steps()`: APIs, SA, WIF
 pool/provider, repo binding, IAM roles, Artifact Registry); (2) per-env
 cluster setup (`per_env_steps()`); (3) per-app repo flow — once, unscoped
-(`per_app_steps(app)`: generator render, the run-identity and cluster-role grants the contract asks for, repo variables, setup PR, optional merge); (4) per-env observe
+(`per_app_steps(app)`: generator render, the run-identity and cluster-role grants the contract asks for, with the API behind each granted role turned on (`ROLE_APIS`), read on the bundle's repository when an Autopilot cluster has the pod fetch its bundle (`GrantBundleRead`), repo variables, setup PR, optional merge); (4) per-env observe
 — AFTER (3), since it needs the contract in the working tree
 (`observe_steps()`, see observe-noto card). Ledger rows key as
 `{step.name}@{scope_key}`, so one step name run for several
@@ -44,6 +44,8 @@ INVARIANTS:
 - a grant outside the install's allowlist (`iam.grantable_roles`, `iam.grantable_cluster_roles`) or a cluster-scoped object in `k8s/base` raises `IdentityRefused` and fails the pass; the allowlists are a security boundary, not a hint.
 - `gojira.steps` is imported lazily inside `provision_app`
   (the `from gojira.steps import` lines in `provision_app`) to avoid a provisioner<->steps import cycle.
+- one provision per app at a time (`service.start_provision`): a press while one runs returns that thread and asks for exactly one more run after it, so the newest contract lands and two runs never apply the same objects together (AlreadyExists on the trial, 2026-12-17).
+- `build_spec` asks Google once whether a cluster is Autopilot when its row does not know (`Cluster.autopilot` NULL) and keeps the answer on the row.
 CONSUMERS: gojira/service.py drives `provision_app` from a background thread
 behind the UI's "Provision" button; web/__init__.py's `/apps/{id}/provision`
 and `/api/v1/apps/{id}/provision` routes trigger it through service.py.
@@ -87,3 +89,4 @@ CHANGE 2026-12-13: steps.py — `WriteContract` also writes the app's `base_file
 CHANGE 2026-12-13: steps.py — `pin_and_apply` reads a 'progress deadline' failure against the Deployment's status (`_all_replicas_serving`): every replica updated and ready means the deadline was an earlier roll's.
 
 CHANGE 2026-12-13: steps.py — `pin_and_apply(run_identity=(ksa, gsa))` puts the Workload Identity annotation on the ServiceAccount in what a contract app's deploy applies (`run_identity_for` reads EnsureRunIdentity's record); a repo's CI still annotates at deploy time.
+CHANGE 2026-12-18: GrantBundleRead (per-app, after BindRunWorkloadIdentity) gives the pod's identity read on the bundle's Artifact Registry repository when an Autopilot cluster has it fetch the bundle; GrantRunRoles turns on the API behind each role; start_provision runs one provision per app at a time.

@@ -119,11 +119,24 @@ class GCPClient(ABC):
     def create_artifact_repo(self, project: str, location: str, repo: str) -> None: ...
 
     @abstractmethod
+    def repo_has_binding(self, project: str, location: str, repo: str, member: str, role: str) -> bool: ...
+
+    @abstractmethod
+    def add_repo_binding(self, project: str, location: str, repo: str, member: str, role: str) -> None:
+        """A role on one Artifact Registry repository, not the whole project."""
+        ...
+
+    @abstractmethod
     def get_gke_credentials(self, project: str, location: str, cluster: str, access: str = "dns") -> str:
         """Populate local kubeconfig for the cluster; return the context name.
 
         `access` is the cluster's (models.CLUSTER_ACCESS): "dns" reaches the
         IAM-authenticated DNS endpoint, "internal" the private endpoint IP."""
+        ...
+
+    @abstractmethod
+    def cluster_is_autopilot(self, project: str, location: str, cluster: str) -> bool:
+        """Whether GKE runs the cluster's nodes for you (Autopilot)."""
         ...
 
     @abstractmethod
@@ -431,6 +444,20 @@ class GcloudClient(GCPClient):
             "--repository-format=docker", f"--location={location}", f"--project={project}",
         )
 
+    def repo_has_binding(self, project: str, location: str, repo: str, member: str, role: str) -> bool:
+        out = self._exec(
+            "artifacts", "repositories", "get-iam-policy", repo,
+            f"--location={location}", f"--project={project}", "--format=json",
+        )
+        return _policy_has(out, member, role)
+
+    def add_repo_binding(self, project: str, location: str, repo: str, member: str, role: str) -> None:
+        self._exec(
+            "artifacts", "repositories", "add-iam-policy-binding", repo,
+            f"--location={location}", f"--project={project}",
+            f"--member={member}", f"--role={role}",
+        )
+
     # --- gke -----------------------------------------------------------------
 
 
@@ -504,6 +531,14 @@ class GcloudClient(GCPClient):
             f"--location={location}", f"--project={project}", endpoint,
         )
         return f"gke_{project}_{location}_{cluster}"
+
+    def cluster_is_autopilot(self, project: str, location: str, cluster: str) -> bool:
+        out = self._exec(
+            "container", "clusters", "describe", cluster,
+            f"--location={location}", f"--project={project}",
+            "--format=value(autopilot.enabled)",
+        )
+        return out.strip().lower() == "true"
 
     def dns_access_enabled(self, project: str, location: str, cluster: str) -> bool:
         out = self._exec(
