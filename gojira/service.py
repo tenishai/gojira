@@ -760,6 +760,7 @@ def delete_app(
                 try:
                     images_deleted += gcp.delete_app_images(scope.ar_repo, app.name)
                 except Exception as exc:
+                    images_deleted += int(getattr(exc, "deleted", 0))   # the ones that did go, before the refusal
                     log.warning(
                         "could not delete images for app %s on %s: %s",
                         app.name, scope.project, exc,

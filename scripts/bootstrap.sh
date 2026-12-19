@@ -277,7 +277,7 @@ if [ "${GOJIRA_TERRAFORM:-}" = "1" ]; then
   # the cluster down and says so. Name the place while the operator is here.
   cat <<EOF
 
-Terraform state for this install: $REPO_ROOT/terraform/terraform.tfstate
-  Run 'make uninstall' from this clone: that state is what takes the cluster down.
+Terraform state for this install: ${TF_DIR:-$REPO_ROOT/terraform}/terraform.tfstate
+  Run 'make uninstall' with that same state (this clone, or the same TF_DIR): it is what takes the cluster down.
 EOF
 fi
