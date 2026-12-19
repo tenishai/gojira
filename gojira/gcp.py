@@ -14,6 +14,7 @@ semantics.
 """
 
 import logging
+import time
 import re
 from abc import ABC, abstractmethod
 from concurrent.futures import ThreadPoolExecutor
@@ -56,6 +57,24 @@ WIF_ATTRIBUTE_MAPPING = (
 
 class GCPError(RuntimeError):
     """A gcloud command failed for a reason other than 'not found'."""
+
+
+class ImagesLeft(GCPError):
+    """An app's image teardown deleted some of its images and could not delete
+    the rest: `deleted` is how many went, so the summary counts them."""
+
+    def __init__(self, message: str, deleted: int):
+        super().__init__(message)
+        self.deleted = deleted
+
+
+# The registry takes a moment to forget a deleted index: a manifest it listed
+# is still "referenced by parent" for some seconds after (the trial's teardown,
+# 2026-12-20: four of five apps left one or two manifests that the uninstall's
+# purge then deleted minutes later). Refused manifests are tried again after
+# these pauses, in seconds; tests stand the sleep in.
+IMAGE_RETRY_PAUSES = (0.0, 2.0, 5.0, 10.0, 20.0)
+_sleep = time.sleep
 
 
 class GCPClient(ABC):
@@ -596,7 +615,10 @@ class GcloudClient(GCPClient):
         rows = [line.split("\t") for line in out.splitlines() if line.strip()]
         pending = [r[0].strip() for r in sorted(rows, key=lambda r: not (len(r) > 1 and r[1].strip()))]
         deleted = 0
-        for last_pass in (False, True):
+        last = len(IMAGE_RETRY_PAUSES) - 1
+        for attempt, pause in enumerate(IMAGE_RETRY_PAUSES):
+            if pause:
+                _sleep(pause)
             refused = []
             for digest in pending:
                 try:
@@ -606,8 +628,12 @@ class GcloudClient(GCPClient):
                     )
                     deleted += 1
                 except GCPError as exc:
-                    if last_pass or "referenced by parent" not in str(exc):
-                        raise
+                    if "referenced by parent" not in str(exc):
+                        raise ImagesLeft(str(exc), deleted) from exc
+                    if attempt == last:
+                        raise ImagesLeft(
+                            f"{len(pending)} manifest(s) of {image} still referenced by a parent after "
+                            f"{sum(IMAGE_RETRY_PAUSES):.0f}s of retries: {exc}", deleted) from exc
                     refused.append(digest)
             pending = refused
             if not pending:

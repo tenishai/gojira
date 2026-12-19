@@ -141,13 +141,23 @@ def test_check_changes_nothing_and_judges_nothing(run):
     assert "only kept lines should remain" in done.stdout
 
 
-def test_an_app_gojira_could_not_fully_remove_fails_the_uninstall(run):
+def test_an_app_gojira_could_not_fully_remove_is_judged_by_the_sweep(run):
+    """A step's FAILED line is a fact, not the verdict: the trial's first Remove
+    (2026-12-20) had four image teardowns refused by the registry, the purge
+    deleted them minutes later, the sweep found nothing, and exit 1 made the
+    stack's page say the install was not removed. The sweep decides."""
     broken = json.loads(json.dumps(DELETED))
     broken["identity"]["failures"] = ["PERMISSION_DENIED: cannot delete hello-deploy@"]
     done, calls = run("--yes", delete=broken)
-    assert done.returncode == 1
-    assert "FAILED: PERMISSION_DENIED" in done.stdout and "NOT fully removed" in done.stderr
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "FAILED: PERMISSION_DENIED" in done.stdout
+    assert "Gojira is removed. A step reported a failure on the way" in done.stdout
+    assert "nothing of Gojira is left in proj" in done.stdout
     assert _first(calls, "kubectl delete namespace gojira")  # the rest still ran
+    # and when the sweep does find something, that is the verdict: exit 1, "NOT fully removed"
+    done, calls = run("--yes", delete=broken, LEFT_SA="stray@proj.iam.gserviceaccount.com")
+    assert done.returncode == 1
+    assert "left  service account stray@proj" in done.stdout and "NOT fully removed" in done.stderr
 
 
 def test_a_gojira_older_than_the_script_is_upgraded_not_guessed_at(run):

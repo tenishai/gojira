@@ -209,7 +209,7 @@ print("  namespaces:", ", ".join(s["namespaces_deleted"]) or "none",
       "| role grants:", i["bindings_removed"], "| images:", i["images_deleted"])
 bad = [f["reason"] for f in s["namespace_failures"]] + i["failures"]
 for b in bad:
-    print("  FAILED:", b.splitlines()[0][:200])
+    print("  FAILED:", b.splitlines()[0][:400])
 sys.exit(1 if bad else 0)' || FAILED=1
   done <<< "$IDS"
 
@@ -362,9 +362,17 @@ fi
 
 # --- 6. prove it ----------------------------------------------------------------
 step "6/6 what is left in $PROJECT"
-if sweep && [ "$FAILED" = 0 ]; then
-  printf '\nGojira is removed. The files its setup PRs added to your repos\n'
-  printf '(gojira.yaml, k8s/, .github/workflows/gojira-ci.yaml) are yours to delete.\n'
+# The sweep is the verdict: an empty project is a removed Gojira even when an
+# earlier step reported a failure that a later one finished (an app's image
+# teardown refused by the registry, deleted by the purge minutes after).
+if sweep; then
+  if [ "$FAILED" = 1 ]; then
+    printf '\nGojira is removed. A step reported a failure on the way (the FAILED lines above) that a later\n'
+    printf 'step finished: nothing of Gojira is left in %s.\n' "$PROJECT"
+  else
+    printf '\nGojira is removed. The files its setup PRs added to your repos\n'
+    printf '(gojira.yaml, k8s/, .github/workflows/gojira-ci.yaml) are yours to delete.\n'
+  fi
 else
   printf '\nGojira is NOT fully removed: see the "left" and FAILED lines above%s.\n' \
     "${LOG:+ (transcript: $LOG)}" >&2

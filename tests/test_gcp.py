@@ -3,6 +3,7 @@
 import pytest
 from fakes import RecordingRunner
 
+from gojira import gcp as gcp_module
 from gojira.gcp import GcloudClient, GCPError
 from gojira.shell import CommandResult
 
@@ -157,9 +158,10 @@ def test_delete_app_images_happy_path_deletes_each_digest():
                and c[6:] == ["--delete-tags", "--quiet"] for c in runner.calls[1:])
 
 
-def test_delete_app_images_retries_a_manifest_whose_parent_went_later():
+def test_delete_app_images_retries_a_manifest_whose_parent_went_later(monkeypatch):
     """An index whose tag moved is untagged too; its children are refused
     until it is gone, so they get one more pass (2026-10-22, multi-arch)."""
+    monkeypatch.setattr(gcp_module, "_sleep", lambda s: None)
     class ParentFirst(RecordingRunner):
         def __init__(self):
             super().__init__()
@@ -365,3 +367,41 @@ def test_copy_image_failure_names_the_copy():
 
     with pytest.raises(GCPError, match=r"crane copy ghcr.io/acme/a:1 -> .*MANIFEST_UNKNOWN"):
         client.copy_image("ghcr.io/acme/a:1", "us-east4-docker.pkg.dev/p/r/a:1")
+
+
+def test_delete_app_images_waits_for_the_registry_to_forget_a_deleted_index(monkeypatch):
+    """The trial's teardown (2026-12-20): the index went, and one platform
+    manifest stayed "referenced by parent" for some seconds after; an immediate
+    second pass gave up, the uninstall's purge deleted it minutes later. The
+    refused manifest is tried again after growing pauses, and what did go is
+    counted even when the last one never does."""
+    pauses = []
+    monkeypatch.setattr(gcp_module, "_sleep", pauses.append)
+
+    class SlowRegistry(RecordingRunner):
+        def __init__(self, forgets_after: int):
+            super().__init__()
+            self.attempts = 0
+            self.forgets_after = forgets_after
+
+        def run(self, args, stdin=None):
+            self.calls.append(args)
+            if "images list" in " ".join(args):
+                return CommandResult(0, "sha256:index\tv1\nsha256:child\t", "")
+            digest = args[5].rsplit("@", 1)[1]
+            if digest == "sha256:child":
+                self.attempts += 1
+                if self.attempts <= self.forgets_after:
+                    return CommandResult(1, "", "ERROR: manifest is referenced by parent manifests: index")
+            return CommandResult(0, "", "")
+
+    runner = SlowRegistry(forgets_after=2)                 # refused twice, accepted on the third try
+    assert GcloudClient(runner=runner).delete_app_images("us-east4-docker.pkg.dev/p/repo", "app") == 2
+    assert pauses == [2.0, 5.0]                            # waited between the passes, not before the first
+
+    pauses.clear()
+    forever = SlowRegistry(forgets_after=99)
+    with pytest.raises(gcp_module.ImagesLeft) as caught:
+        GcloudClient(runner=forever).delete_app_images("us-east4-docker.pkg.dev/p/repo", "app")
+    assert caught.value.deleted == 1 and "still referenced by a parent after 37s" in str(caught.value)
+    assert pauses == [2.0, 5.0, 10.0, 20.0]

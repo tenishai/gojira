@@ -6,6 +6,23 @@ All notable changes to Gojira are documented here. The format loosely follows
 
 ## [Unreleased]
 
+### Fixed
+
+- **An app's image teardown waits for the registry.** Deleting a multi-arch image is
+  the index, then the manifests it listed; the registry keeps answering "referenced by
+  parent" for some seconds after the index is gone, and the one immediate second pass
+  gave up. The trial's first Remove press (2026-12-20) left one or two manifests of four
+  apps that the uninstall's purge then deleted minutes later. Refused manifests are now
+  tried again after growing pauses (up to about 40 s), and the images that did go are
+  counted in the app's summary even when the last one never does.
+- **`uninstall.sh`'s verdict is its sweep.** A step that reported a failure which a later
+  step finished (the image case above) made the script exit 1 over an empty project, so
+  the stack's page said the install was not removed. An empty sweep now says "Gojira is
+  removed", names the FAILED lines as finished on the way, and exits 0; a sweep that finds
+  something still exits 1. The FAILED lines carry 400 characters of the reason, not 200.
+- **`bootstrap.sh` names the terraform state where it is**: `TF_DIR` when set (the stack
+  keeps each install's state beside its env file), else the clone's `terraform/`.
+
 ## [v1.10.4] - 2026-12-18
 
 ### Added
