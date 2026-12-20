@@ -6,6 +6,28 @@ All notable changes to Gojira are documented here. The format loosely follows
 
 ## [Unreleased]
 
+### Fixed
+
+- **An image teardown believes the registry, not gcloud.** The trial's Remove press on
+  v1.10.5 (2026-12-20, the first to end green) lost one digest per app to "Permission
+  denied on operation ... (or it may not exist)": gcloud had issued the delete and was
+  refused when it polled the operation. The delete had gone through; Gojira stopped at
+  the error, never tried the app's other digests, and the uninstall's purge took them.
+  After any error but the registry's refusal, Gojira now asks the registry whether the
+  digest is still there (gone counts as deleted), goes on to the rest, and names what
+  stays by its error line rather than gcloud's opening "Digests:".
+- **Gojira's pod asks the autoscaler to leave its node alone.** Autopilot compacted nodes
+  as the apps left and drained Gojira's in the middle of the same uninstall; the
+  operator's port-forward died with the pod. The pod template now carries
+  `cluster-autoscaler.kubernetes.io/safe-to-evict: "false"` (an extended-duration pod on
+  Autopilot, a kept node on Standard). Reaches an install with `make install`.
+- **`uninstall.sh` says what happened.** When Gojira stops answering mid-step the script
+  brings the forward back and asks once more, then says "Gojira stopped answering while
+  removing <app>" instead of printing a traceback; a FAILED line shows the error line;
+  an empty sweep says "nothing of Gojira's in <project>" instead of a bare heading; the
+  purge's "deleted N images of <app>" now says they were left behind by the app's own
+  teardown.
+
 ## [v1.10.5] - 2026-12-20
 
 ### Fixed
