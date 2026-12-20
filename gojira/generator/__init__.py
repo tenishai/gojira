@@ -359,6 +359,8 @@ def read_app_needs(gojira_yaml_text: str) -> dict:
         needs["config_mounts"] = cms
     if secrets := _read_mounts(doc.get("secret_mounts"), SecretMount):
         needs["secret_mounts"] = secrets
+    if tokens := _read_token_mounts(doc.get("token_mounts")):
+        needs["token_mounts"] = tokens
     if isinstance(doc.get("identity"), dict):
         needs["identity"] = Identity.model_validate(doc["identity"])
     if isinstance(doc.get("cluster_roles"), list):
@@ -519,11 +521,28 @@ def infer_app_needs(deployment_text: str) -> dict:
         for v in pod.get("volumes") or []
         if isinstance(v, dict) and (v.get("secret") or {}).get("secretName")
     }
+    # The pod's own token for one audience: a projected volume that holds
+    # that token as the file `token` and nothing else. Any other projection
+    # (more sources, another file name) is not this need and stays unlearned.
+    audience_by_volume: dict = {}
+    for v in pod.get("volumes") or []:
+        if not (isinstance(v, dict) and v.get("name")):
+            continue
+        sources = (v.get("projected") or {}).get("sources")
+        if not (isinstance(sources, list) and len(sources) == 1 and isinstance(sources[0], dict)):
+            continue
+        token = sources[0].get("serviceAccountToken")
+        if len(sources[0]) == 1 and isinstance(token, dict) and token.get("path") == "token":
+            audience_by_volume[v["name"]] = token.get("audience")
+    token_mounts: list[dict] = []
     for m in c0.get("volumeMounts") or []:
         if not (isinstance(m, dict) and m.get("mountPath")):
             continue
         key = str(m.get("subPath") or "")
-        if m.get("name") in cm_by_volume:
+        if m.get("name") in audience_by_volume:
+            if not key:  # one file of it mounted alone is another shape
+                token_mounts.append({"audience": audience_by_volume[m["name"]], "path": m["mountPath"]})
+        elif m.get("name") in cm_by_volume:
             needs.setdefault("config_mounts", []).append(
                 ConfigMount(name=cm_by_volume[m["name"]], path=str(m["mountPath"]), key=key)
             )
@@ -531,6 +550,8 @@ def infer_app_needs(deployment_text: str) -> dict:
             needs.setdefault("secret_mounts", []).append(
                 SecretMount(name=secret_by_volume[m["name"]], path=str(m["mountPath"]), key=key)
             )
+    if tokens := _read_token_mounts(token_mounts):
+        needs["token_mounts"] = tokens
     return needs
 
 
@@ -618,6 +639,47 @@ def _read_mounts(raw, cls):
     return out
 
 
+class TokenMount(BaseModel):
+    """The pod's own service-account token for one audience, read as a file.
+
+    An app that signs in to another service with its pod's own identity
+    needs a token made out to that service: the audience says who it is for,
+    and the service refuses a token made out to anyone else. `path` is a
+    directory and the token is the file `token` inside it. The token lives
+    an hour and the kubelet replaces it before then, so the app reads the
+    file on each use instead of keeping what it read at start.
+    """
+
+    audience: str
+    path: str
+
+    @property
+    def volume(self) -> str:
+        # A DNS label made from the audience, which may be a URL.
+        label = re.sub(r"[^a-z0-9]+", "-", self.audience.lower()).strip("-")
+        return f"token-{label}"[:63].rstrip("-")
+
+
+def _read_token_mounts(raw) -> list[TokenMount]:
+    out: list[TokenMount] = []
+    for m in raw if isinstance(raw, list) else []:
+        if not isinstance(m, dict):
+            continue
+        audience, path = m.get("audience"), m.get("path")
+        # Strings only: YAML reads `on` or `123` as something else, and a
+        # guess at what was meant would put another audience in the token.
+        if not (isinstance(audience, str) and audience.strip()):
+            continue
+        if not (isinstance(path, str) and path.startswith("/")):
+            continue
+        mount = TokenMount(audience=audience, path=path)
+        # A pod takes one mount per path and one volume per name; the first wins.
+        if any(mount.path == o.path or mount.volume == o.volume for o in out):
+            continue
+        out.append(mount)
+    return out
+
+
 class GeneratorSpec(BaseModel):
     app: str
     repo_full_name: str
@@ -665,6 +727,7 @@ class GeneratorSpec(BaseModel):
     data_mount: DataMount | None = None
     config_mounts: list[ConfigMount] = []  # ConfigMaps read as files
     secret_mounts: list[SecretMount] = []  # Secrets read as files (key files)
+    token_mounts: list[TokenMount] = []  # the pod's own token, one per audience, read as a file
     # Arguments to `docker build`, from the contract and so from git: never a
     # secret. AR_TOKEN is the one the platform adds itself, as a BuildKit
     # secret mount (cabal#250), never a build arg. What a build
@@ -989,7 +1052,7 @@ SEED_KINDS = frozenset({"ServiceAccount", "PersistentVolumeClaim", "ConfigMap"})
 # nobody having read them. Not the app's own image, port or build either.
 SEED_NEEDS = frozenset({
     "service_account", "env", "secrets_from", "secrets_from_optional",
-    "config_from", "data_mount", "config_mounts", "secret_mounts",
+    "config_from", "data_mount", "config_mounts", "secret_mounts", "token_mounts",
 })
 
 
@@ -1022,6 +1085,12 @@ class _SeedSecretMount(_SeedConfigMount):
     optional: bool = False
 
 
+class _SeedTokenMount(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+    audience: str = Field(pattern=r"^\S+$", max_length=253)
+    path: str = _PATH
+
+
 class SeedNeeds(BaseModel):
     """The contract keys a seed may set (`SEED_NEEDS`), each in the shape
     gojira.yaml takes. `identity` and `cluster_roles` are not fields: the
@@ -1036,6 +1105,7 @@ class SeedNeeds(BaseModel):
     data_mount: _SeedDataMount | None = None
     config_mounts: list[_SeedConfigMount] | None = None
     secret_mounts: list[_SeedSecretMount] | None = None
+    token_mounts: list[_SeedTokenMount] | None = None
 
     @model_validator(mode="after")
     def _names_and_keys(self):
@@ -1074,7 +1144,13 @@ def seed_needs(needs: dict) -> dict:
     read = read_app_needs(yaml.safe_dump(data))
     # read_app_needs names one of these keys differently on the spec.
     spec_key = {"env": "env_vars"}
-    dropped = sorted(k for k in data if spec_key.get(k, k) not in read)
+    # A list that reads back shorter lost an entry: the reader keeps the first
+    # of two token mounts that share a path or an audience's volume name.
+    dropped = sorted(
+        k for k in data
+        if spec_key.get(k, k) not in read
+        or (isinstance(data[k], list) and len(read[spec_key.get(k, k)]) != len(data[k]))
+    )
     if dropped:
         raise ValueError("seed.needs: not in the shape gojira.yaml takes: " + ", ".join(dropped))
     # The contract is written by a template, not a YAML dumper, so a name

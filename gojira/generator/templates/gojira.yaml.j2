@@ -78,6 +78,12 @@ secret_mounts:                # Secrets read as files (optional: an empty dir un
   - { name: {{ m.name }}, path: {{ m.path }}{% if m.key %}, key: {{ m.key }}{% endif %}{% if m.optional %}, optional: true{% endif %} }
 {% endfor %}
 {% endif %}
+{% if spec.token_mounts %}
+token_mounts:                 # the pod's own identity token, one per audience (the file `token` in path)
+{% for m in spec.token_mounts %}
+  - { audience: {{ m.audience | quoted }}, path: {{ m.path }} }
+{% endfor %}
+{% endif %}
 {% if spec.build_args %}
 build_args:                   # passed to docker build; in git, so never a secret
 {% for k, v in spec.build_args | dictsort %}

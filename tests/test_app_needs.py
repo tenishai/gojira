@@ -856,6 +856,78 @@ def test_adopt_infers_file_mounts_from_the_deployment_the_app_runs():
     assert read_app_needs(rendered["gojira.yaml"])["config_mounts"] == needs["config_mounts"]
 
 
+def test_a_token_mount_is_the_pods_own_token_for_one_audience():
+    """An app that signs in to another service with its pod's own identity
+    reads a token made out to that service, as the file `token` in `path`.
+    The contract and the deployment both read back as the need that was said."""
+    from gojira.generator import infer_app_needs
+
+    needs = read_app_needs(
+        "token_mounts:\n  - audience: clips-search\n    path: /var/run/secrets/clips-search\n")
+    files = render(spec(**needs))
+    pod, c0 = _first_container(files)
+    assert c0["volumeMounts"] == [
+        {"name": "token-clips-search", "mountPath": "/var/run/secrets/clips-search", "readOnly": True}]
+    assert pod["volumes"] == [{"name": "token-clips-search", "projected": {"sources": [
+        {"serviceAccountToken": {"audience": "clips-search", "expirationSeconds": 3600, "path": "token"}}]}}]
+    assert read_app_needs(files["gojira.yaml"]) == needs
+    assert infer_app_needs(files["k8s/base/deployment.yaml"]) == needs
+
+
+def test_token_mount_junk_is_ignored_and_an_audience_may_be_a_url():
+    from gojira.generator import TokenMount, infer_app_needs
+
+    needs = read_app_needs("""
+token_mounts:
+  - { audience: https://example.com/x, path: /t/a }
+  - { audience: other, path: /t/a }                    # that path is taken: the first wins
+  - { audience: "HTTPS://example.com/x", path: /t/b }  # so is that volume name
+  - { audience: no-path }
+  - { path: /t/c }
+  - { audience: relative, path: t/d }
+  - { audience: on, path: /t/e }                       # YAML reads a bool, not a name
+  - not-a-mapping
+""")
+    assert needs["token_mounts"] == [TokenMount(audience="https://example.com/x", path="/t/a")]
+    assert needs["token_mounts"][0].volume == "token-https-example-com-x"
+    assert TokenMount(audience="a" * 56 + "/b", path="/t").volume == "token-" + "a" * 56  # cut at 63, no trailing dash
+    assert "token_mounts" not in read_app_needs("token_mounts: { audience: a, path: /t }\n")
+    files = render(spec(**needs))
+    assert read_app_needs(files["gojira.yaml"]) == needs
+    assert infer_app_needs(files["k8s/base/deployment.yaml"]) == needs
+
+
+def test_adopt_learns_a_token_mount_only_from_its_own_shape():
+    """A projected volume that holds more than the one token, or names the
+    file something else, is not this need: it stays the app's to carry."""
+    from gojira.generator import infer_app_needs
+
+    def deployment(volume: str, mount: str = "{name: t, mountPath: /t}") -> str:
+        return f"""
+kind: Deployment
+spec:
+  template:
+    spec:
+      containers:
+        - name: app
+          volumeMounts: [{mount}]
+      volumes:
+        - name: t
+          {volume}
+"""
+    token = "serviceAccountToken: {audience: a, expirationSeconds: 600, path: token}"
+    learned = infer_app_needs(deployment(f"projected: {{sources: [{token}]}}"))
+    assert [(m.audience, m.path) for m in learned["token_mounts"]] == [("a", "/t")]
+    for other in (
+        f"projected: {{sources: [{token}, configMap: {{name: ca}}]}}",
+        "projected: {sources: [serviceAccountToken: {audience: a, path: jwt}]}",
+        "projected: {sources: [serviceAccountToken: {path: token}]}",
+    ):
+        assert "token_mounts" not in infer_app_needs(deployment(other)), other
+    one_file = deployment(f"projected: {{sources: [{token}]}}", "{name: t, mountPath: /t, subPath: token}")
+    assert "token_mounts" not in infer_app_needs(one_file)
+
+
 # --- arch: the image's platform and the node it lands on (2026-09-30) ----------
 # The dogfood builds on an arm64 machine that cannot emulate amd64, and
 # Autopilot hands out arm64 nodes only to pods that also name its compute
@@ -1151,14 +1223,21 @@ def test_a_seed_is_read_as_sent_or_refused():
     from gojira.generator import seed_needs
 
     read = seed_needs({"env": {"A": "1"}, "data_mount": {"pvc": "d", "path": "/d"},
-                       "secret_mounts": [{"name": "pem", "path": "/secrets", "optional": True}]})
+                       "secret_mounts": [{"name": "pem", "path": "/secrets", "optional": True}],
+                       "token_mounts": [{"audience": "https://example.com/x", "path": "/t"}]})
     assert read["env_vars"] == {"A": "1"}
     assert (read["data_mount"].pvc, read["data_mount"].fs_group) == ("d", 999)
     assert read["secret_mounts"][0].optional is True
+    assert (read["token_mounts"][0].audience, read["token_mounts"][0].path) == ("https://example.com/x", "/t")
     for bad in ({"env": {"A": 1}}, {"service_account": {"a": 1}}, {"secrets_from": [""]},
                 {"data_mount": {"pvc": "d", "path": "/d", "fs_group": "x"}},
                 {"data_mount": {"pvc": "d", "path": "relative"}},
-                {"config_mounts": [{"name": "c", "path": "/c", "mode": 420}]}):
+                {"config_mounts": [{"name": "c", "path": "/c", "mode": 420}]},
+                {"token_mounts": [{"audience": "a b", "path": "/t"}]},
+                {"token_mounts": [{"audience": "a", "path": "t"}]},
+                {"token_mounts": [{"audience": "a", "path": "/t", "expirationSeconds": 60}]},
+                # two for one audience: the pod would get one of them
+                {"token_mounts": [{"audience": "a", "path": "/t"}, {"audience": "a", "path": "/u"}]}):
         with pytest.raises(ValueError):
             seed_needs(bad)
 
