@@ -6,6 +6,8 @@ All notable changes to Gojira are documented here. The format loosely follows
 
 ## [Unreleased]
 
+## [v1.10.6] - 2026-12-20
+
 ### Added
 
 - **An app can ask for its pod's own identity token as a file.** An app that signs in
