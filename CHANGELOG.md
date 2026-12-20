@@ -6,6 +6,8 @@ All notable changes to Gojira are documented here. The format loosely follows
 
 ## [Unreleased]
 
+## [v1.10.5] - 2026-12-20
+
 ### Fixed
 
 - **An app's image teardown waits for the registry.** Deleting a multi-arch image is
