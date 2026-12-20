@@ -6,6 +6,18 @@ All notable changes to Gojira are documented here. The format loosely follows
 
 ## [Unreleased]
 
+### Added
+
+- **An app can ask for its pod's own identity token as a file.** An app that signs in
+  to another service with its pod's own identity needs a service-account token made
+  out to that service, and until now had to add the volume with a hand-written patch.
+  `token_mounts:` in `gojira.yaml` takes a list of `{ audience, path }`: Gojira mounts
+  the token for that audience read-only as the file `token` in `path`. It lives an
+  hour and the kubelet replaces it, so the app reads the file on each use. Adopt mode
+  learns the same shape from a deployment the app already runs, and a seed may set
+  it. `GeneratorSpec` gains `token_mounts`; an app that does not use the key renders
+  as before.
+
 ### Fixed
 
 - **An image teardown believes the registry, not gcloud.** The trial's Remove press on

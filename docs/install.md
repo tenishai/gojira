@@ -190,8 +190,9 @@ is rendered from what is in it, and the seed is ignored.
 
 - `needs` are the keys of `gojira.yaml` for what the pod reads and mounts:
   `service_account`, `env`, `secrets_from`, `secrets_from_optional`,
-  `config_from`, `data_mount`, `config_mounts` and `secret_mounts`, in the
-  shape the file takes. They are written into the contract and rendered.
+  `config_from`, `data_mount`, `config_mounts`, `secret_mounts` and
+  `token_mounts`, in the shape the file takes. They are written into the
+  contract and rendered.
   `identity` and `cluster_roles` are not among them: Gojira grants those
   before the PR is opened, so they are a person's to write.
 - `base_files` are added to `k8s/base/` as written and listed in its

@@ -102,7 +102,7 @@ spec:
                 name: {{ cm }}
 {% endfor %}
 {% endif %}
-{% if spec.data_mount or spec.config_mounts or spec.secret_mounts or spec.bundle_image %}
+{% if spec.data_mount or spec.config_mounts or spec.secret_mounts or spec.token_mounts or spec.bundle_image %}
           volumeMounts:
 {% if spec.bundle_image %}
             - name: bundle
@@ -119,6 +119,11 @@ spec:
 {% if m.key %}
               subPath: {{ m.key }}
 {% endif %}
+              readOnly: true
+{% endfor %}
+{% for m in spec.token_mounts %}
+            - name: {{ m.volume }}
+              mountPath: {{ m.path }}
               readOnly: true
 {% endfor %}
 {% endif %}
@@ -175,7 +180,7 @@ spec:
             timeoutSeconds: {{ probes["liveness"].timeout_seconds }}
 {% endif %}
 {% endif %}
-{% if spec.data_mount or spec.config_mounts or spec.secret_mounts or spec.bundle_image %}
+{% if spec.data_mount or spec.config_mounts or spec.secret_mounts or spec.token_mounts or spec.bundle_image %}
       volumes:
 {% if spec.bundle_fetched %}
         - name: bundle
@@ -203,5 +208,14 @@ spec:
 {% if m.optional %}
             optional: true
 {% endif %}
+{% endfor %}
+{% for m in spec.token_mounts %}
+        - name: {{ m.volume }}
+          projected:
+            sources:
+              - serviceAccountToken:
+                  audience: {{ m.audience | quoted }}
+                  expirationSeconds: 3600
+                  path: token
 {% endfor %}
 {% endif %}

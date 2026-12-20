@@ -153,6 +153,8 @@ config_mounts:                              # ConfigMaps read as files
 secret_mounts:                              # Secrets read as files
   - { name: clips-github, path: /secrets/github }                      # the whole object, as a dir
   - { name: clips-vendor, path: /etc/vendor, optional: true }          # an empty dir until a console writes it
+token_mounts:                               # the pod's own identity token, one per audience, read as a file
+  - { audience: clips-search, path: /var/run/secrets/clips-search }    # who the token is for; the file is `token` in path
 build_args:                                 # to docker build; in git, so never a secret
   EXTRA_INDEX_URL: ${GOJIRA_PYTHON_INDEX}   #   `${NAME}`: a variable the install sets, not a literal
   BASE_IMAGE: python:3.12-slim              #   anything else is the literal it looks like
@@ -173,7 +175,8 @@ constants until 2026-09-28; an app on another port or path had to change
 itself to be hosted, which contradicts the goal (deploy, measure, rightsize
 any app without the team writing pipeline YAML). Adopt mode infers both from
 the deployment the app already runs, and the same for every need above that
-a deployment can show: env, envFrom, PVC, ConfigMap and Secret mounts.
+a deployment can show: env, envFrom, PVC, ConfigMap and Secret mounts, and
+a mount of the pod's own token.
 
 The needs vocabulary grows only when an app arrives that cannot say what it
 needs. `config_mounts`, `secret_mounts` and `build_args` came from the tenish
@@ -189,6 +192,12 @@ the contract says *that* the build needs an index and the install says
 *which*. The generated workflow requires the variable up front like the
 `GOJIRA_<ENV>_*` facts, and a reference this install does not set fails the
 provision by name rather than the build.
+
+`token_mounts` is for an app that signs in to another service with its pod's
+own identity. Each entry asks for the pod's service-account token made out to
+one audience, mounted read-only as the file `token` in `path`. The token lives
+an hour and the kubelet replaces it, so the app reads the file on each use.
+The key grants nothing: the other service decides what that identity may do.
 
 `image:` (issue #108, 2026-10-15) is the one key that removes a step rather
 than adding one: the contract names a published image (a full reference, by
