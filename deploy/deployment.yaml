@@ -18,6 +18,15 @@ spec:
     metadata:
       labels:
         app.kubernetes.io/name: gojira
+      annotations:
+        # Autopilot compacts nodes as pods leave, and drained Gojira's in the
+        # middle of an uninstall (2026-12-20: four apps gone, the node went,
+        # the operator's port-forward died with the pod). This asks the
+        # autoscaler to leave this pod's node alone. On Autopilot that makes
+        # Gojira an "extended duration" pod: no scale-down or auto-upgrade
+        # eviction for 7 days, placed on a node of its own, billed per pod as
+        # before. On a Standard cluster the node simply stays.
+        cluster-autoscaler.kubernetes.io/safe-to-evict: "false"
     spec:
       serviceAccountName: gojira
       # See priorityclass.yaml: evicted after tenants, never evicts one.

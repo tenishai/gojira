@@ -405,3 +405,55 @@ def test_delete_app_images_waits_for_the_registry_to_forget_a_deleted_index(monk
         GcloudClient(runner=forever).delete_app_images("us-east4-docker.pkg.dev/p/repo", "app")
     assert caught.value.deleted == 1 and "still referenced by a parent after 37s" in str(caught.value)
     assert pauses == [2.0, 5.0, 10.0, 20.0]
+
+
+LOST_OPERATION = (
+    "Digests:\n- r/app@sha256:index\nDelete request issued.\n"
+    "Waiting for operation [op] to complete...\n.....failed.\n"
+    "ERROR: (gcloud.artifacts.docker.images.delete) PERMISSION_DENIED: "
+    "Permission denied on operation op (or it may not exist)."
+)
+
+
+def test_delete_app_images_believes_the_registry_over_gcloud(monkeypatch):
+    """The trial's Remove press (2026-12-20): every app lost one digest to
+    "Permission denied on operation ... (or it may not exist)" while gcloud
+    polled the delete's own operation; Gojira stopped at it, never tried the
+    rest, and the purge found the repo already empty. After any error but the
+    registry's refusal the registry is asked: gone counts, the rest are still
+    tried, and what stays is named by its error line, not "Digests:"."""
+    monkeypatch.setattr(gcp_module, "_sleep", lambda s: None)
+
+    class LosesTheOperation(RecordingRunner):
+        def __init__(self, still_there: bool):
+            super().__init__()
+            self.still_there = still_there
+
+        def run(self, args, stdin=None):
+            self.calls.append(args)
+            joined = " ".join(args)
+            if "images list" in joined:
+                return CommandResult(0, "sha256:index\tv1\nsha256:a\t\nsha256:b\t", "")
+            if "images describe" in joined:
+                if self.still_there:
+                    return CommandResult(0, "", "")
+                return CommandResult(1, "", "ERROR: (gcloud.artifacts.docker.images.describe) Image not found.")
+            if args[5].endswith("sha256:index"):
+                return CommandResult(1, "", LOST_OPERATION)
+            return CommandResult(0, "", "")
+
+    gone = LosesTheOperation(still_there=False)
+    assert GcloudClient(runner=gone).delete_app_images("r", "app") == 3
+    assert [(c[4], c[5].rsplit("@", 1)[1]) for c in gone.calls[1:]] == [
+        ("delete", "sha256:index"), ("describe", "sha256:index"),
+        ("delete", "sha256:a"), ("delete", "sha256:b"),
+    ]
+
+    stays = LosesTheOperation(still_there=True)
+    with pytest.raises(gcp_module.ImagesLeft) as caught:
+        GcloudClient(runner=stays).delete_app_images("r", "app")
+    assert caught.value.deleted == 2                      # the other two were still tried
+    assert str(caught.value) == (
+        "r/app@sha256:index: ERROR: (gcloud.artifacts.docker.images.delete) PERMISSION_DENIED: "
+        "Permission denied on operation op (or it may not exist)."
+    )

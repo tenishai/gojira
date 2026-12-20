@@ -35,9 +35,14 @@ case "$tool $*" in
   "gcloud compute addresses describe"*) exit 1 ;;
   "gcloud artifacts repositories describe gojira"*)
     grep -q -E "terraform .*destroy|repositories delete gojira" "$CALLS" && exit 1; exit 0 ;;
+  "gcloud artifacts repositories describe apps"*|"gcloud storage buckets describe"*) [ -n "$NOTHING_SHARED" ] && exit 1; exit 0 ;;
   "kubectl -n gojira get secret"*) printf dG9r ;;
   "kubectl -n gojira port-forward"*) exec sleep 30 ;;
   "kubectl -n gojira get ingress"*) [ -n "$FRONT_DOOR" ] && echo ingress.networking.k8s.io/gojira ;;
+  "curl"*"-X DELETE"*"/apps/2")
+    # GOJIRA_DIES=once: the forward is dead for the first ask; always: for every ask
+    if [ -n "$GOJIRA_DIES" ] && { [ "$GOJIRA_DIES" = always ] || [ ! -f "$CALLS.died" ]; }; then touch "$CALLS.died"; exit 7; fi
+    cat "$FIXTURES/delete.json" ;;
   "curl"*"-X DELETE"*) cat "$FIXTURES/delete.json" ;;
   "curl"*"/api/v1/apps") [ -n "$OLD_IMAGE" ] && exit 22; cat "$FIXTURES/apps.json" ;;
   "curl"*"/api/v1/clusters") echo '{"clusters": []}' ;;
@@ -244,7 +249,7 @@ def test_purge_deletes_the_removed_apps_images_and_names_the_rest(run):
     deletes = [c for c in calls if "images delete" in c and "apps/hello@" in c]
     # the index (tagged) before the manifest it lists: the registry refuses the other order
     assert [d.split("@")[1].split()[0] for d in deletes] == ["sha256:index", "sha256:child"]
-    assert "deleted 2 images of hello" in done.stdout
+    assert "removed 2 image(s) left behind by hello's teardown" in done.stdout
     assert "image repo apps kept: it holds images Gojira did not build (someone-elses)" in done.stdout
     assert not [c for c in calls if "repositories delete apps" in c]
 
@@ -264,3 +269,48 @@ def test_the_transcript_is_written_where_the_operator_can_find_it(run, tmp_path)
 def test_check_writes_no_transcript(run, tmp_path):
     run("--check", GOJIRA_UNINSTALL_LOG=str(tmp_path / "t.log"))
     assert not (tmp_path / "t.log").exists()
+
+
+def test_when_gojira_stops_answering_the_script_asks_again_over_a_fresh_forward(run):
+    """Autopilot drained Gojira's node in the middle of step 1 (2026-12-20):
+    the port-forward died with the pod, the DELETE came back empty, and the
+    operator read two Python tracebacks. A fresh forward and one more ask;
+    when that fails too, a sentence, and the sweep still decides."""
+    done, calls = run("--yes", GOJIRA_DIES="once")
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "Traceback" not in done.stdout + done.stderr
+    assert sum("port-forward" in c for c in calls) == 2
+    assert sum("/api/v1/apps/2" in c for c in calls) == 2
+    assert "FAILED" not in done.stdout
+
+    done, calls = run("--yes", GOJIRA_DIES="always")
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "Traceback" not in done.stdout + done.stderr
+    assert "FAILED: Gojira stopped answering while removing api" in done.stdout
+    assert "Gojira is removed. A step reported a failure on the way" in done.stdout
+    assert _first(calls, "kubectl delete namespace gojira")  # the rest still ran
+
+
+def test_a_failed_image_deletion_is_reported_by_its_error_line(run):
+    """The transcript of 2026-12-20 said "FAILED: gcloud artifacts docker images
+    delete ... failed: Digests:" five times; the cause was on a later line."""
+    broken = json.loads(json.dumps(DELETED))
+    broken["identity"]["failures"] = [
+        "gcloud artifacts docker images delete r/app@sha256:x --delete-tags --quiet failed: Digests:\n"
+        "- r/app@sha256:x\nDelete request issued.\nWaiting for operation [op] to complete...\n.....failed.\n"
+        "ERROR: (gcloud.artifacts.docker.images.delete) PERMISSION_DENIED: Permission denied on operation op"
+    ]
+    done, _ = run("--yes", delete=broken)
+    assert "FAILED: ERROR: (gcloud.artifacts.docker.images.delete) PERMISSION_DENIED" in done.stdout
+    assert "Digests:" not in done.stdout
+
+
+def test_an_empty_sweep_says_so(run):
+    """A heading with nothing under it reads as a question nobody answered."""
+    done, _ = run("--yes", NOTHING_SHARED="1", POOL_STATE="DELETED")
+    assert done.returncode == 0, done.stdout + done.stderr
+    tail = done.stdout.split("6/6 what is left in proj", 1)[1]
+    assert "nothing of Gojira's in proj" in tail
+    done, _ = run("--check", NOTHING_SHARED="1", POOL_STATE="DELETED", NO_CLUSTER="1")
+    assert "nothing of Gojira's in proj" not in done.stdout  # the image repo gojira is still there
+    assert "found image repo gojira" in done.stdout

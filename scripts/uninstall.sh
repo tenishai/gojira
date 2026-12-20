@@ -100,8 +100,8 @@ fi
 # documented survivor. --check runs the same sweep on whatever is there,
 # installed or not, and only reports: a healthy install lists everything.
 sweep() {
-  local left=0 line word="${1:-left}"
-  found() { printf '  %-5s %s\n' "$1" "$2"; [ "$1" = "$word" ] && left=1; return 0; }
+  local left=0 any=0 line word="${1:-left}"
+  found() { printf '  %-5s %s\n' "$1" "$2"; any=1; [ "$1" = "$word" ] && left=1; return 0; }
   kept_or_left() { if [ "$PURGE" = 1 ]; then found "$word" "$1"; else found kept "$1"; fi; }
 
   while read -r line; do [ -n "$line" ] && found "$word" "service account $line"; done < <(
@@ -129,6 +129,8 @@ sweep() {
     && kept_or_left "identity pool $POOL"
   quiet gcloud storage buckets describe "gs://$BUCKET" --project "$PROJECT" \
     && kept_or_left "bucket $BUCKET"
+  # A heading with nothing under it reads as a question nobody answered.
+  [ "$any" = 1 ] || echo "  nothing of Gojira's in $PROJECT"
   return "$left"
 }
 
@@ -177,13 +179,28 @@ fi
 
 # --- 1. apps, while Gojira still knows them -------------------------------------
 step "1/6 connected apps"
-if [ "$CLUSTER_UP" = 1 ] && quiet kubectl -n gojira rollout status deploy/gojira --timeout=60s; then
+# Gojira answers on localhost:$PORT through a port-forward that dies with the
+# pod it reached (2026-12-20: Autopilot compacted nodes as the apps left and
+# drained Gojira's in the middle of this step; the operator read tracebacks).
+# forward brings one up; api asks once more over a fresh one before giving up.
+forward() {
+  [ -z "${PF:-}" ] || kill "$PF" 2>/dev/null || true
+  quiet kubectl -n gojira rollout status deploy/gojira --timeout=120s || return 1
   kubectl -n gojira port-forward svc/gojira "$PORT:80" >/dev/null 2>&1 &
   PF=$!
+  for _ in $(seq 1 30); do quiet curl -sf "localhost:$PORT/healthz" && return 0; sleep 1; done
+  return 1
+}
+api() {
+  local answer
+  answer="$(curl -s --max-time 600 -H "Authorization: Bearer ${TOKEN:-}" "$@")" && [ -n "$answer" ] \
+    || { forward && answer="$(curl -s --max-time 600 -H "Authorization: Bearer ${TOKEN:-}" "$@")" && [ -n "$answer" ]; } \
+    || return 1
+  printf '%s' "$answer"
+}
+if [ "$CLUSTER_UP" = 1 ] && forward; then
   trap 'kill "$PF" 2>/dev/null || true' EXIT
-  for _ in $(seq 1 30); do quiet curl -sf "localhost:$PORT/healthz" && break; sleep 1; done
   TOKEN="$(kubectl -n gojira get secret gojira-github-app -o jsonpath='{.data.api_token}' | base64 -d)"
-  api() { curl -s --max-time 600 -H "Authorization: Bearer $TOKEN" "$@"; }
 
   if ! APPS="$(api -f "localhost:$PORT/api/v1/apps")"; then
     echo "error: the running Gojira has no app list (older than this checkout)." >&2
@@ -200,26 +217,39 @@ for a in json.load(sys.stdin)["apps"]:
     [ -n "$id" ] || continue
     APP_NAMES="$APP_NAMES $name"
     echo "removing $name"
-    api -X DELETE "localhost:$PORT/api/v1/apps/$id" | python3 -c '
+    if ! answer="$(api -X DELETE "localhost:$PORT/api/v1/apps/$id")"; then
+      echo "  FAILED: Gojira stopped answering while removing $name; the sweep at the end says what is left"
+      FAILED=1
+      continue
+    fi
+    printf '%s' "$answer" | python3 -c '
 import json, sys
 s = json.load(sys.stdin)
+if "identity" not in s:   # not a teardown report: Gojira refused, or no longer knows the app
+    print("  FAILED: Gojira answered", json.dumps(s)[:400])
+    sys.exit(1)
 i = s["identity"]
 print("  namespaces:", ", ".join(s["namespaces_deleted"]) or "none",
       "| service account:", "deleted" if i["gsa_deleted"] else "not found",
       "| role grants:", i["bindings_removed"], "| images:", i["images_deleted"])
 bad = [f["reason"] for f in s["namespace_failures"]] + i["failures"]
+def said(reason):   # the line that says why, not gcloud opening chatter ("Digests:")
+    lines = [l.strip() for l in reason.splitlines() if l.strip()]
+    return next((l for l in lines if l.startswith("ERROR")), lines[0] if lines else reason)
 for b in bad:
-    print("  FAILED:", b.splitlines()[0][:400])
+    print("  FAILED:", said(b)[:400])
 sys.exit(1 if bad else 0)' || FAILED=1
   done <<< "$IDS"
 
   # Other clusters Gojira deployed to keep its sizing agent; say so.
-  api "localhost:$PORT/api/v1/clusters" | CLUSTER="$CLUSTER" python3 -c '
+  if answer="$(api "localhost:$PORT/api/v1/clusters")"; then
+    printf '%s' "$answer" | CLUSTER="$CLUSTER" python3 -c '
 import json, os, sys
 for c in json.load(sys.stdin).get("clusters", []):
     if c["gke_cluster"] != os.environ["CLUSTER"]:
         print("  note: cluster %s (%s) may still hold namespace gojira and the sizing agent;"
               " remove them there with kubectl." % (c["gke_cluster"], c["gcp_project"]))' || true
+  fi
   kill "$PF" 2>/dev/null || true
   trap - EXIT
 else
@@ -344,7 +374,7 @@ if [ "$PURGE" = 1 ]; then
                    --format='value(DIGEST,TAGS)' --project "$PROJECT" 2>/dev/null \
                  | awk -F'\t' '{ print ($2 != "" ? 0 : 1) "\t" $0 }' | sort -s -k1,1 | cut -f2-)
       done
-      [ "$n" -gt 0 ] && echo "deleted $n images of $name"
+      [ "$n" -gt 0 ] && echo "removed $n image(s) left behind by $name's teardown (the FAILED lines above)"
     done
     OTHERS="$(gcloud artifacts docker images list "${REGION}-docker.pkg.dev/${PROJECT}/apps" \
           --format='value(package)' 2>/dev/null | sed 's#.*/apps/##' | sort -u | tr '\n' ' ')"

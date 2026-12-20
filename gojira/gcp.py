@@ -77,6 +77,14 @@ IMAGE_RETRY_PAUSES = (0.0, 2.0, 5.0, 10.0, 20.0)
 _sleep = time.sleep
 
 
+def _error_line(text: str) -> str:
+    """The line of a gcloud failure that says why. gcloud opens its stderr with
+    chatter ("Digests:", "Delete request issued.", "Waiting for operation...")
+    and puts the cause on a later line that starts with ERROR."""
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    return next((line for line in lines if line.startswith("ERROR")), lines[-1] if lines else text)
+
+
 class GCPClient(ABC):
     """The GCP operations the provisioner needs. Implementations must be idempotent."""
 
@@ -606,7 +614,16 @@ class GcloudClient(GCPClient):
         indexes, so list order decided whether an app's teardown succeeded
         (2026-10-22: litellm went, cabal/liminal/kobo failed). Tagged digests,
         the indexes deploys pinned, go first; a manifest whose parent was an
-        untagged index (a tag that later moved) is retried once after."""
+        untagged index (a tag that later moved) is retried after a pause.
+
+        gcloud's word is not the registry's: a delete it reports as failed may
+        have gone through (the trial's Remove press, 2026-12-20: every app lost
+        one digest to "Permission denied on operation ... (or it may not
+        exist)" while gcloud polled the delete's own operation, and the repo
+        was empty at the sweep). After any error but the registry's refusal
+        the registry is asked whether the digest is still there: gone counts
+        as deleted, and the other digests are still tried. What stays is
+        named by its error line, not gcloud's opening chatter ("Digests:")."""
         image = f"{ar_repo}/{name}"
         out = self._list_or_empty(
             "artifacts", "docker", "images", "list", image,
@@ -615,8 +632,8 @@ class GcloudClient(GCPClient):
         rows = [line.split("\t") for line in out.splitlines() if line.strip()]
         pending = [r[0].strip() for r in sorted(rows, key=lambda r: not (len(r) > 1 and r[1].strip()))]
         deleted = 0
-        last = len(IMAGE_RETRY_PAUSES) - 1
-        for attempt, pause in enumerate(IMAGE_RETRY_PAUSES):
+        left: list[str] = []
+        for pause in IMAGE_RETRY_PAUSES:
             if pause:
                 _sleep(pause)
             refused = []
@@ -628,16 +645,21 @@ class GcloudClient(GCPClient):
                     )
                     deleted += 1
                 except GCPError as exc:
-                    if "referenced by parent" not in str(exc):
-                        raise ImagesLeft(str(exc), deleted) from exc
-                    if attempt == last:
-                        raise ImagesLeft(
-                            f"{len(pending)} manifest(s) of {image} still referenced by a parent after "
-                            f"{sum(IMAGE_RETRY_PAUSES):.0f}s of retries: {exc}", deleted) from exc
-                    refused.append(digest)
+                    if "referenced by parent" in str(exc):
+                        refused.append(digest)
+                    elif self._exists("artifacts", "docker", "images", "describe", f"{image}@{digest}"):
+                        left.append(f"{image}@{digest}: {_error_line(str(exc))}")
+                    else:
+                        deleted += 1   # gcloud lost track of a delete that went
             pending = refused
             if not pending:
                 break
+        if pending:
+            left.append(
+                f"{len(pending)} manifest(s) of {image} still referenced by a parent after "
+                f"{sum(IMAGE_RETRY_PAUSES):.0f}s of retries")
+        if left:
+            raise ImagesLeft("; ".join(left), deleted)
         return deleted
 
 
