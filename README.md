@@ -19,6 +19,10 @@ and your pods change shape.
 > finding from that dogfooding is fixed in this repo, each documented in
 > the commit that tells its story (`git log -i --grep=dogfood --grep=finding`).
 
+> **Part of [Tenish](https://tenish.ai).** Gojira runs on its own. To run AI agents on it with every piece
+> wired together, use [stack](https://github.com/tenishai/stack) on your cluster, or try the suite first with
+> [bento](https://github.com/tenishai/bento), one container on your own computer.
+
 ## Why
 
 Every team deploying to Kubernetes hand-rolls the same things: CI workflows,
