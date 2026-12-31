@@ -163,6 +163,12 @@ AUTH_ENABLED=false
 if [ -n "${GOJIRA_HOSTNAME:-}" ] && [ -n "${GOJIRA_ALLOWED_DOMAIN:-}${GOJIRA_ALLOWED_EMAILS:-}" ]; then
   AUTH_ENABLED=true
 fi
+# Knobs that are often set on the cluster after the install (a new release of the
+# observe job's image, the runner set): a gojira.env that never had them keeps what
+# the running install has instead of blanking them (scripts/keep.sh).
+. "$REPO_ROOT/scripts/keep.sh"
+keep_running GOJIRA_OBSERVE_JOB_IMAGE GOJIRA_OBSERVE_CLUSTERS GOJIRA_SIZING_AGENT_IMAGE \
+  GOJIRA_CI_RUNNER GOJIRA_REPO_VARIABLES
 kubectl -n gojira create configmap gojira-install \
   --from-literal=GOJIRA_AUTH_ENABLED="$AUTH_ENABLED" \
   --from-literal=GOJIRA_VERSION="$IMAGE_TAG" \

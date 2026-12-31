@@ -6,6 +6,10 @@ All notable changes to Gojira are documented here. The format loosely follows
 
 ## [Unreleased]
 
+### Fixed
+
+- **A rerun of the install keeps the monitoring settings the running install has.** The install writes every knob in `gojira-install` from `gojira.env`, blank when the file leaves one out. A knob set on the cluster afterwards, such as the observe job's image after a new release of it, was blanked by the next rerun from a `gojira.env` that never had it, and with a blank image the observe step is skipped without an error. Now five knobs keep the running install's value when the file leaves them empty, and the run says which it kept: `GOJIRA_OBSERVE_JOB_IMAGE`, `GOJIRA_OBSERVE_CLUSTERS`, `GOJIRA_SIZING_AGENT_IMAGE`, `GOJIRA_CI_RUNNER` and `GOJIRA_REPO_VARIABLES`. A value the file sets still wins, and a first install is unchanged.
+
 ## [v1.10.6] - 2026-12-20
 
 ### Added
