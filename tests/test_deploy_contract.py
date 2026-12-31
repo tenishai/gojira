@@ -348,3 +348,52 @@ def test_an_install_without_a_github_app_starts():
     deployment = next(d for d in _manifest_docs(ROOT / "deploy" / "deployment.yaml") if d["kind"] == "Deployment")
     volume = next(v for v in deployment["spec"]["template"]["spec"]["volumes"] if v["name"] == "github-app")
     assert volume["secret"]["optional"] is True
+
+
+def _keep_running(tmp_path, live: dict[str, str], env: dict[str, str], keys: list[str]) -> dict[str, str]:
+    """Run scripts/keep.sh's `keep_running` with a stand-in kubectl that answers
+    from `live`, and return what the keys hold afterwards."""
+    import os
+    import subprocess
+
+    stub = tmp_path / "kubectl"
+    lines = ["#!/usr/bin/env bash", 'for a in "$@"; do case "$a" in jsonpath=*) key="${a#jsonpath=\\{.data.}"; key="${key%\\}}";; esac; done']
+    for k, v in live.items():
+        lines.append(f'[ "$key" = "{k}" ] && printf %s "{v}"')
+    lines.append("exit 0")
+    stub.write_text("\n".join(lines) + "\n")
+    stub.chmod(0o755)
+    script = f'. "{ROOT}/scripts/keep.sh"; keep_running {" ".join(keys)} >/dev/null; ' + "; ".join(
+        f'echo "{k}=${{{k}:-}}"' for k in keys
+    )
+    out = subprocess.run(
+        ["bash", "-c", script], capture_output=True, text=True, check=True,
+        env={"PATH": f"{tmp_path}:{os.environ['PATH']}", **env},
+    ).stdout
+    return dict(line.split("=", 1) for line in out.splitlines())
+
+
+def test_a_rerun_keeps_a_knob_the_running_install_has_and_the_file_does_not(tmp_path):
+    """A knob set on the cluster after the install (the observe job's image) is kept
+    by a rerun from a gojira.env that leaves it out; one the file sets wins; one
+    neither has stays empty, as on a first install."""
+    held = _keep_running(
+        tmp_path,
+        live={"GOJIRA_OBSERVE_JOB_IMAGE": "registry.example/noto:v2@sha256:new", "GOJIRA_CI_RUNNER": "live-runners"},
+        env={"GOJIRA_CI_RUNNER": "file-runners"},
+        keys=["GOJIRA_OBSERVE_JOB_IMAGE", "GOJIRA_CI_RUNNER", "GOJIRA_SIZING_AGENT_IMAGE"],
+    )
+    assert held == {
+        "GOJIRA_OBSERVE_JOB_IMAGE": "registry.example/noto:v2@sha256:new",
+        "GOJIRA_CI_RUNNER": "file-runners",
+        "GOJIRA_SIZING_AGENT_IMAGE": "",
+    }
+
+
+def test_the_install_keeps_the_observe_knobs_before_it_writes_them():
+    """bootstrap.sh calls keep_running for the observe knobs, and before the
+    ConfigMap is written: after it, there would be nothing left to keep."""
+    keep = BOOTSTRAP.index("keep_running GOJIRA_OBSERVE_JOB_IMAGE")
+    write = BOOTSTRAP.index("kubectl -n gojira create configmap gojira-install")
+    assert keep < write
+
