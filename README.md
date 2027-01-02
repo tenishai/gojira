@@ -128,13 +128,15 @@ uv sync --locked                        # the pinned dependency set, into .venv
 uv run python -m gojira.web            # UI on http://localhost:8080
 ```
 
+It binds `127.0.0.1:8080`; set `GOJIRA_HOST` and `GOJIRA_PORT` to change that.
+
 Then in the UI: **Clusters** → **Add a cluster** (Gojira checks it can reach
 the cluster before adding it) → **Add an app** → **A GitHub repository** → pick a repo with a
 `Dockerfile` at its root (or a `gojira.yaml` whose `image:` names a published
 image), choose a class and environments → merge the setup PR it opens → push
 to main. Your app deploys.
 
-### Production-shaped sandbox (~20 minutes)
+### Production-shaped sandbox (~12 minutes)
 
 Runs Gojira *in-cluster* under Workload Identity with a GitHub App — the way
 you'd run it for a team. One values file, one command each way:
@@ -236,8 +238,8 @@ tenishai is a small team of engineers who build with AI coding agents. Most of
 this code was written in pairing sessions with Claude models in Claude Code: a
 person set the design, directed the work and reviewed what landed, and the
 agent wrote much of the code and docs. Many commits name the agent in a
-`Co-Authored-By:` trailer, either a Claude model or Poe (earlier Raven), the
-name of the agent one of us pairs with. A commit without a trailer may still
+`Co-Authored-By:` trailer, either a Claude model or the name of the
+agent one of us pairs with. A commit without a trailer may still
 have had AI help.
 
 In this repo, "Ember (SRE AI)" in docs and pull requests is the agent Shaz pairs
