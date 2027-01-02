@@ -23,11 +23,19 @@ tf_env() {
 # Create or update the cluster and Gojira's identity. `make install` is rerun
 # freely, so this must never be the command that quietly replaces a cluster:
 # a plan that deletes anything stops here and is left for a person to read.
+# The providers the lock file names, fetched or verified. Both apply and destroy
+# need it: a destroy on a machine whose cached provider is not in the lock file
+# (a Mac after the lock was reset to the committed one, 2026-11-28) refused with
+# "Required plugins are not installed" and left the cluster standing.
+tf_init() {
+  terraform -chdir="$TF_DIR" init -input=false >/dev/null
+}
+
 tf_apply() {
   tf_env || return 1
   local plan deletes
   plan="$(mktemp)"
-  terraform -chdir="$TF_DIR" init -input=false >/dev/null
+  tf_init
   terraform -chdir="$TF_DIR" plan -input=false -out="$plan" >/dev/null
   deletes="$(terraform -chdir="$TF_DIR" show -json "$plan" | python3 -c '
 import json, sys
@@ -47,6 +55,7 @@ print("\n".join(c["address"] for c in changes if "delete" in c["change"]["action
 
 tf_destroy() {
   tf_env || return 1
+  tf_init
   terraform -chdir="$TF_DIR" destroy -auto-approve -input=false
 }
 

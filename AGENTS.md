@@ -23,8 +23,9 @@ current code.
 ## Commands
 
 ```bash
-make dev      # venv/ with the package and dev extras
-make check    # ruff + pytest
+make dev      # venv/ with the package and dev extras, exactly as uv.lock pins them (needs uv)
+make lock     # re-resolve uv.lock after editing pyproject.toml; review the diff
+make check    # ruff + mypy + pytest
 ```
 
 The rendered tenant files are the product, so `tests/test_generator.py` snapshots
@@ -47,6 +48,20 @@ python3 scripts/check_arch_cards.py
 ```
 
 It fails when an anchored file has changed without its card, or when a card and the index disagree.
+
+## Words in the UI
+
+A page is read by someone who has never talked to us. Our workshop words (press,
+roll, pod, pin, contract, room, settle, knob, front door) are fine in code, commits
+and design notes, never in what a page says. Test each sentence: could a stranger
+do the task by reading it? A page says what the person's thing is doing, how long
+it takes, and how it ended (done, or what went wrong and what changed). Commands
+to type stay exact, in `mono`. Before a UI change is reviewed, look at the
+rendered page (`agent-browser` screenshot) and have a reader who knows nothing
+(a local model, given only the screenshot and one task) try it.
+Gojira's own names (a step, a status, a workload class, an image reference)
+become English in one place, `gojira/web/words.py`; a new step needs its
+sentence there (a test says so).
 
 ## Rules
 

@@ -206,4 +206,6 @@ def ingest_usage(
         session, app, profile.environment, store,
         config=config, based_on_profile_id=row_id,
     )
-    return session.get(UsageProfileRow, row_id)
+    row = session.get(UsageProfileRow, row_id)
+    assert row is not None  # written above in this session
+    return row

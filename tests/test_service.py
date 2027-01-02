@@ -4,7 +4,7 @@ import logging
 
 import pytest
 from fakes import FakeGCPClient, FakeGitHubClient, FakeKubectlClient, KubectlFactory
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, text
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -89,6 +89,37 @@ def test_register_cluster_enables_dns_access_first(session):
         gke_cluster="gke-2", gcp=already,
     )
     assert "enable_dns:gke-2" not in already.calls  # already on: no cluster update
+
+
+def test_register_cluster_with_internal_access_probes_the_private_endpoint(session):
+    gcp = FakeGCPClient()
+    c = service.register_cluster(
+        session, name="prod", gcp_project="proj-a", location="us-central1",
+        gke_cluster="prod-gke", gcp=gcp, access="internal",
+    )
+    assert c.access == "internal"
+    assert gcp.cred_access["prod-gke"] == "internal"
+    assert not any(x.startswith("enable_dns") for x in gcp.calls)  # the DNS endpoint stays closed
+
+    with pytest.raises(ValueError, match="dns, internal"):
+        service.register_cluster(
+            session, name="x", gcp_project="proj-a", location="us-central1",
+            gke_cluster="x-gke", gcp=gcp, access="public",
+        )
+
+
+def test_set_cluster_access_probes_then_records(session):
+    gcp = FakeGCPClient()
+    c = service.register_cluster(
+        session, name="dev", gcp_project="proj-a", location="us-central1",
+        gke_cluster="dev-gke", gcp=gcp,
+    )
+    assert c.access == "dns"
+    service.set_cluster_access(session, c, "internal", gcp=gcp)
+    assert c.access == "internal" and gcp.cred_access["dev-gke"] == "internal"
+    with pytest.raises(ValueError):
+        service.set_cluster_access(session, c, "vpn", gcp=gcp)
+    assert c.access == "internal"  # a refused value changes nothing
 
 
 # --- connect_app -------------------------------------------------------------
@@ -643,3 +674,37 @@ def test_delete_app_removes_the_cluster_role_bindings_it_made(session):
     k = kube.by_cluster["dev"]
     assert "gojira-kobo-kobo-room" not in k.cluster_role_bindings
     assert "kobo-room" in k.cluster_roles  # the operator's, untouched
+
+
+def test_delete_app_with_a_recommendation_based_on_a_profile(session):
+    """A recommendation points at the usage profile it was drawn from. The
+    profile cannot go first: a database that enforces the reference (Postgres
+    does, SQLite by default does not) refuses the delete and the app stays."""
+    from datetime import datetime
+
+    from gojira.models import RecommendationKind, SizingRecommendation, UsageProfileRow
+
+    clusters = _three_clusters(session)
+    app = service.connect_app(
+        session, name="clips-api", repo_full_name="acme/clips-api", workload_class="web",
+        env_map={"dev": (clusters["dev"].id, "clips")},
+    )
+    if session.get_bind().dialect.name == "sqlite":
+        session.execute(text("PRAGMA foreign_keys=ON"))
+    profile = UsageProfileRow(
+        app_id=app.id, environment="dev", window_days=14, samples=20160,
+        cpu_json="{}", memory_json="{}", reported_by="agent@dev",
+        reported_at=datetime(2026, 11, 3, 14, 5, 9),
+    )
+    session.add(profile)
+    session.flush()
+    session.add(SizingRecommendation(
+        app_id=app.id, environment="dev", kind=RecommendationKind.OVERRIDE,
+        current_json="{}", proposed_json="{}", justification="cpu: p95 760m over 14d",
+        based_on_profile_id=profile.id,
+    ))
+    session.commit()
+
+    service.delete_app(session, app.id, KubectlFactory(), FakeGCPClient(), delete_namespaces=False)
+
+    assert service.app_by_repo(session, "acme/clips-api") is None

@@ -5,6 +5,9 @@ Gojira's deployment; the objects they reference stay app-authored and
 preserve_resources keeps them in the build across regeneration.
 """
 
+import json
+
+import pytest
 import yaml
 
 from gojira.generator import (
@@ -53,6 +56,49 @@ def test_needs_render_into_the_deployment():
     # finding #15: a mounted PVC without fsGroup is unwritable for non-root
     # images — the sandbox's finding-#2 lesson, encoded in the vocabulary
     assert pod["securityContext"] == {"fsGroup": 999}
+
+
+def test_optional_secret_references_render_optional_and_round_trip():
+    """A Secret the pod reads when it exists and boots without when it does not
+    (tenishai/kobo#434): rendered with `optional: true`, read back by name, and read
+    the same way from an adopted deployment."""
+    from gojira.generator import infer_app_needs
+
+    files = render(spec(**NEEDS, secrets_from_optional=["atlas-slack", "atlas-env"]))
+    dep = yaml.safe_load(files["k8s/base/deployment.yaml"])
+    app = dep["spec"]["template"]["spec"]["containers"][0]
+    assert app["envFrom"] == [
+        {"secretRef": {"name": "atlas-secrets"}},
+        {"secretRef": {"name": "atlas-slack", "optional": True}},
+        {"secretRef": {"name": "atlas-env", "optional": True}},
+    ]
+    got = read_app_needs(files["gojira.yaml"])
+    assert got["secrets_from"] == ["atlas-secrets"]
+    assert got["secrets_from_optional"] == ["atlas-slack", "atlas-env"]
+    # Optional references alone still render an envFrom block.
+    only = render(spec(secrets_from_optional=["atlas-slack"]))
+    assert yaml.safe_load(only["k8s/base/deployment.yaml"])["spec"]["template"]["spec"]["containers"][0]["envFrom"] == [
+        {"secretRef": {"name": "atlas-slack", "optional": True}}
+    ]
+    inferred = infer_app_needs(files["k8s/base/deployment.yaml"])
+    assert inferred["secrets_from"] == ["atlas-secrets"]
+    assert inferred["secrets_from_optional"] == ["atlas-slack", "atlas-env"]
+
+
+def test_a_bundle_image_mounts_read_only_at_bundle_pulled_by_the_node_and_round_trips():
+    """tenishai/kobo#434: the agent's bundle travels as an OCI image the node pulls on every
+    start (pullPolicy Always) and mounts read-only at /bundle, so the pod holds no registry
+    credential and a bundle change is a restart. Rendered, read back, and inferred on adoption."""
+    from gojira.generator import infer_app_needs
+
+    ref = "us-east4-docker.pkg.dev/p/agents/atlas-bundle:current"
+    files = render(spec(bundle_image=ref))
+    pod = yaml.safe_load(files["k8s/base/deployment.yaml"])["spec"]["template"]["spec"]
+    assert pod["volumes"] == [{"name": "bundle", "image": {"reference": ref, "pullPolicy": "Always"}}]
+    assert pod["containers"][0]["volumeMounts"] == [{"name": "bundle", "mountPath": "/bundle", "readOnly": True}]
+    assert read_app_needs(files["gojira.yaml"])["bundle_image"] == ref
+    assert infer_app_needs(files["k8s/base/deployment.yaml"])["bundle_image"] == ref
+    assert "bundle_image" not in read_app_needs(render(spec())["gojira.yaml"])
 
 
 def test_needs_absent_renders_no_stubs():
@@ -393,7 +439,7 @@ def test_zero_touch_onboarding_seeds_the_contract(tmp_path):
         (tmp_path / "k8s/base/kustomization.yaml").read_text())["resources"])
 
 
-def _onboard(tmp_path, github, *, auto_merge):
+def _onboard(tmp_path, github, *, auto_merge, seed=None, handed_over=False):
     from sqlalchemy import create_engine
     from sqlalchemy.orm import sessionmaker
 
@@ -410,7 +456,8 @@ def _onboard(tmp_path, github, *, auto_merge):
         session.add(c)
         session.commit()
         a = App(name="watson", repo_full_name="acme/watson", installation_id=1,
-                workload_class="agent", auto_merge_setup_pr=auto_merge)
+                workload_class="agent", auto_merge_setup_pr=auto_merge, handed_over=handed_over,
+                setup_seed_json=json.dumps(seed) if seed else None)
         session.add(a)
         session.commit()
         session.add(Environment(app_id=a.id, name="dev", cluster_id=c.id, namespace="watson"))
@@ -445,6 +492,46 @@ def test_adopted_repo_refuses_auto_merge(tmp_path):
     assert app.setup_pr_url                      # the PR is open, for a person
     assert app.status == AppStatus.AWAITING_PR
     assert any(s.startswith("merge_setup_pr") for s in result.steps_skipped)
+
+
+def test_handed_over_repo_is_merged_and_a_refused_merge_waits_for_a_person(tmp_path):
+    """The one thing that lifts finding #22: the caller says the repo's owner
+    handed its deploy files to the platform. Then an adopted repo's setup PR
+    is merged without a person, and its body says whose word that was. The
+    repo is still its owner's on GitHub, so a merge a branch rule refuses is
+    a person's merge and not a failed provision: the PR stays open and the
+    app waits in awaiting_pr."""
+    from gojira.github import GitHubError
+    from gojira.models import AppStatus
+    from tests.fakes import FakeGitHubClient
+
+    class HandBuilt(FakeGitHubClient):
+        def clone(self, repo, workdir):
+            super().clone(repo, workdir)
+            base = workdir / "k8s" / "base"
+            base.mkdir(parents=True)
+            (base / "deployment.yaml").write_text(PROBE_SHAPED)
+            (base / "kustomization.yaml").write_text("resources:\n  - deployment.yaml\n")
+
+        def open_pr(self, repo, head, base, title, body):
+            self.body = body
+            return super().open_pr(repo, head, base, title, body)
+
+    gh = HandBuilt()
+    result, app = _onboard(tmp_path / "merged", gh, auto_merge=True, handed_over=True)
+    assert result.completed
+    assert gh.merged and app.status == AppStatus.ACTIVE and app.setup_pr_url is None
+    assert "Gojira merges this itself" in gh.body
+
+    class Protected(HandBuilt):
+        def merge_pr(self, repo, pr_url):
+            raise GitHubError(f"merge PR {pr_url} failed: 405 review required")
+
+    gh = Protected()
+    result, app = _onboard(tmp_path / "refused", gh, auto_merge=True, handed_over=True)
+    assert result.completed                      # not a failed provision
+    assert app.setup_pr_url                      # the PR is open, for a person
+    assert app.status == AppStatus.AWAITING_PR
 
 
 def test_authored_repo_still_auto_merges(tmp_path):
@@ -669,6 +756,23 @@ def test_config_and_secret_mounts_render_as_files():
     assert volumes[mounts["/secrets/github"]["name"]]["secret"] == {"secretName": "kobo-github"}
 
 
+def test_an_optional_secret_mount_is_an_empty_dir_until_the_secret_exists():
+    """A vendor key a console writes after the app is up (bab, 2026-11-09):
+    the pod starts without it and reads the directory live once it lands."""
+    from gojira.generator import SecretMount
+
+    files = render(spec(secret_mounts=[SecretMount(name="bab-github", path="/etc/bab/github", optional=True),
+                                       SecretMount(name="bab-secrets", path="/etc/bab/core")]))
+    pod, c0 = _first_container(files)
+    by_mount = {m["mountPath"]: m["name"] for m in c0["volumeMounts"]}
+    volumes = {v["name"]: v for v in pod["volumes"]}
+    assert volumes[by_mount["/etc/bab/github"]]["secret"] == {"secretName": "bab-github", "optional": True}
+    assert volumes[by_mount["/etc/bab/core"]]["secret"] == {"secretName": "bab-secrets"}   # required: no key
+    needs = read_app_needs(files["gojira.yaml"])
+    assert [m.optional for m in needs["secret_mounts"]] == [True, False]
+    assert read_app_needs("secret_mounts:\n  - {name: x, path: /x}\n")["secret_mounts"][0].optional is False
+
+
 def test_a_configmap_and_a_secret_of_the_same_name_get_distinct_volumes():
     from gojira.generator import ConfigMount, SecretMount
 
@@ -752,6 +856,78 @@ def test_adopt_infers_file_mounts_from_the_deployment_the_app_runs():
     assert read_app_needs(rendered["gojira.yaml"])["config_mounts"] == needs["config_mounts"]
 
 
+def test_a_token_mount_is_the_pods_own_token_for_one_audience():
+    """An app that signs in to another service with its pod's own identity
+    reads a token made out to that service, as the file `token` in `path`.
+    The contract and the deployment both read back as the need that was said."""
+    from gojira.generator import infer_app_needs
+
+    needs = read_app_needs(
+        "token_mounts:\n  - audience: clips-search\n    path: /var/run/secrets/clips-search\n")
+    files = render(spec(**needs))
+    pod, c0 = _first_container(files)
+    assert c0["volumeMounts"] == [
+        {"name": "token-clips-search", "mountPath": "/var/run/secrets/clips-search", "readOnly": True}]
+    assert pod["volumes"] == [{"name": "token-clips-search", "projected": {"sources": [
+        {"serviceAccountToken": {"audience": "clips-search", "expirationSeconds": 3600, "path": "token"}}]}}]
+    assert read_app_needs(files["gojira.yaml"]) == needs
+    assert infer_app_needs(files["k8s/base/deployment.yaml"]) == needs
+
+
+def test_token_mount_junk_is_ignored_and_an_audience_may_be_a_url():
+    from gojira.generator import TokenMount, infer_app_needs
+
+    needs = read_app_needs("""
+token_mounts:
+  - { audience: https://example.com/x, path: /t/a }
+  - { audience: other, path: /t/a }                    # that path is taken: the first wins
+  - { audience: "HTTPS://example.com/x", path: /t/b }  # so is that volume name
+  - { audience: no-path }
+  - { path: /t/c }
+  - { audience: relative, path: t/d }
+  - { audience: on, path: /t/e }                       # YAML reads a bool, not a name
+  - not-a-mapping
+""")
+    assert needs["token_mounts"] == [TokenMount(audience="https://example.com/x", path="/t/a")]
+    assert needs["token_mounts"][0].volume == "token-https-example-com-x"
+    assert TokenMount(audience="a" * 56 + "/b", path="/t").volume == "token-" + "a" * 56  # cut at 63, no trailing dash
+    assert "token_mounts" not in read_app_needs("token_mounts: { audience: a, path: /t }\n")
+    files = render(spec(**needs))
+    assert read_app_needs(files["gojira.yaml"]) == needs
+    assert infer_app_needs(files["k8s/base/deployment.yaml"]) == needs
+
+
+def test_adopt_learns_a_token_mount_only_from_its_own_shape():
+    """A projected volume that holds more than the one token, or names the
+    file something else, is not this need: it stays the app's to carry."""
+    from gojira.generator import infer_app_needs
+
+    def deployment(volume: str, mount: str = "{name: t, mountPath: /t}") -> str:
+        return f"""
+kind: Deployment
+spec:
+  template:
+    spec:
+      containers:
+        - name: app
+          volumeMounts: [{mount}]
+      volumes:
+        - name: t
+          {volume}
+"""
+    token = "serviceAccountToken: {audience: a, expirationSeconds: 600, path: token}"
+    learned = infer_app_needs(deployment(f"projected: {{sources: [{token}]}}"))
+    assert [(m.audience, m.path) for m in learned["token_mounts"]] == [("a", "/t")]
+    for other in (
+        f"projected: {{sources: [{token}, configMap: {{name: ca}}]}}",
+        "projected: {sources: [serviceAccountToken: {audience: a, path: jwt}]}",
+        "projected: {sources: [serviceAccountToken: {path: token}]}",
+    ):
+        assert "token_mounts" not in infer_app_needs(deployment(other)), other
+    one_file = deployment(f"projected: {{sources: [{token}]}}", "{name: t, mountPath: /t, subPath: token}")
+    assert "token_mounts" not in infer_app_needs(one_file)
+
+
 # --- arch: the image's platform and the node it lands on (2026-09-30) ----------
 # The dogfood builds on an arm64 machine that cannot emulate amd64, and
 # Autopilot hands out arm64 nodes only to pods that also name its compute
@@ -805,7 +981,7 @@ def test_every_generated_workflow_takes_the_runner_from_a_variable():
     files = render(spec_class("web"))  # web has both workflows: ci and promote
     for path, text in files.items():
         if path.startswith(".github/workflows/"):
-            assert "runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}" in text, path
+            assert "runs-on: ${{ vars.GOJIRA_CI_RUNNER || 'ubuntu-latest' }}" in text, path
 
 
 # --- the platform's arch: applies when the contract is silent (2026-10-02) ------
@@ -903,6 +1079,14 @@ def test_identity_contract_is_validated():
 
 
 
+def test_namespace_labels_round_trip_and_a_yaml_true_is_the_string_true():
+    files = render(spec(namespace_labels={"sero.dev/caller": "true"}))
+    assert read_app_needs(files["gojira.yaml"])["namespace_labels"] == {"sero.dev/caller": "true"}
+    # Written by hand, unquoted: YAML makes it a bool; the label stays the lowercase word.
+    assert read_app_needs("namespace_labels: {sero.dev/caller: true}")["namespace_labels"] == {"sero.dev/caller": "true"}
+    assert "namespace_labels" not in read_app_needs("namespace_labels: [a, b]")
+
+
 def test_cluster_roles_round_trip_and_render_the_ksa():
     files = render(spec(cluster_roles=["kobo-room"]))
     assert read_app_needs(files["gojira.yaml"])["cluster_roles"] == ["kobo-room"]
@@ -910,3 +1094,167 @@ def test_cluster_roles_round_trip_and_render_the_ksa():
     pod, _ = _first_container(files)
     assert pod["serviceAccountName"] == "atlas"
     assert "RUN_SA" not in files[".github/workflows/gojira-ci.yaml"]  # no GCP identity asked for
+
+
+SEED = {
+    "needs": {
+        "service_account": "agent-watson",
+        "secrets_from": ["watson-pass"],
+        "secrets_from_optional": ["watson-slack"],
+        "env": {"AGENT_MODEL": "balanced"},
+        "data_mount": {"pvc": "agent-watson-data", "path": "/data"},
+    },
+    "base_files": {
+        "serviceaccount.yaml": "apiVersion: v1\nkind: ServiceAccount\nmetadata: {name: agent-watson}\n",
+        "storage.yaml": (
+            "# the caller's own words, kept\napiVersion: v1\nkind: PersistentVolumeClaim\n"
+            "metadata: {name: agent-watson-data}\n"
+            "spec: {accessModes: [ReadWriteOnce], resources: {requests: {storage: 1Gi}}}\n"
+        ),
+    },
+    "note": "The room that connected this agent gives it storage and a pass to its tools.",
+}
+
+
+def test_a_seed_shapes_the_one_setup_pr_of_a_repo_with_nothing_of_its_own(tmp_path):
+    """A caller that connects a repo and then needs a contract key and a file
+    of its own in it used to open a second pull request after the setup PR,
+    and a third followed when the contract changed. With `seed`, a repo that
+    has no contract and no manifests gets all of it in the one setup PR: the
+    keys in gojira.yaml and rendered into the Deployment, the files in
+    k8s/base as written and listed in the kustomization, and the PR saying so
+    to the person who reviews it."""
+    from tests.fakes import FakeGitHubClient
+
+    class Bodies(FakeGitHubClient):
+        def open_pr(self, repo, head, base, title, body):
+            self.body = body
+            return super().open_pr(repo, head, base, title, body)
+
+    gh = Bodies()
+    result, app = _onboard(tmp_path, gh, auto_merge=False, seed=SEED)
+
+    assert result.completed and app.setup_pr_url
+    needs = read_app_needs((tmp_path / "gojira.yaml").read_text())
+    assert needs["service_account"] == "agent-watson"
+    assert (needs["secrets_from"], needs["secrets_from_optional"]) == (["watson-pass"], ["watson-slack"])
+    assert needs["env_vars"] == {"AGENT_MODEL": "balanced"}
+    assert needs["data_mount"].pvc == "agent-watson-data"
+    base = tmp_path / "k8s" / "base"
+    for name, text in SEED["base_files"].items():
+        assert (base / name).read_text() == text
+    assert {"deployment.yaml", "serviceaccount.yaml", "storage.yaml"} <= set(
+        yaml.safe_load((base / "kustomization.yaml").read_text())["resources"])
+    pod = yaml.safe_load((base / "deployment.yaml").read_text())["spec"]["template"]["spec"]
+    assert pod["serviceAccountName"] == "agent-watson"
+    assert "> " + SEED["note"] in gh.body and "`k8s/base/storage.yaml`" in gh.body and "`data_mount`" in gh.body
+
+    # The same repo again, before anyone merged: the same tree, from the row.
+    again = tmp_path / "again"
+    again.mkdir()
+    from gojira.provisioner import ProvisionContext
+    from gojira.steps import GenerateArtifacts
+    from tests.fakes import FakeGCPClient
+    from gojira.config import Config
+
+    ctx = ProvisionContext(app=app, config=Config(), clients={"gcp": FakeGCPClient()}, workdir=again,
+                           environments=list(app.environments))
+    GenerateArtifacts().apply(ctx)
+    kept = ("gojira.yaml", "k8s/base/kustomization.yaml", "k8s/base/deployment.yaml", "k8s/base/storage.yaml")
+    for rel in kept:
+        assert (again / rel).read_text() == (tmp_path / rel).read_text()
+
+    # And once it is merged: the repo's own contract and files are what is
+    # read, and they render to themselves. No second pull request follows.
+    before = {rel: (tmp_path / rel).read_text() for rel in kept}
+    merged = ProvisionContext(app=app, config=Config(), clients={"gcp": FakeGCPClient()}, workdir=tmp_path,
+                              environments=list(app.environments))
+    GenerateArtifacts().apply(merged)
+    assert {rel: (tmp_path / rel).read_text() for rel in kept} == before
+    assert merged.seed_needs == [] and merged.seed_files == []
+
+
+def test_a_seed_is_never_laid_over_what_a_person_wrote(tmp_path):
+    """The seed is for a repo with nothing to read. One with hand-built
+    manifests is adopted from those, one with a contract is read from that,
+    one with only a kustomization of its own keeps it, and in none of them
+    does a caller's seed add a key or a file."""
+    from tests.fakes import FakeGitHubClient
+
+    class HandBuilt(FakeGitHubClient):
+        def clone(self, repo, workdir):
+            super().clone(repo, workdir)
+            base = workdir / "k8s" / "base"
+            base.mkdir(parents=True)
+            (base / "deployment.yaml").write_text(PROBE_SHAPED)
+            (base / "kustomization.yaml").write_text("resources:\n  - deployment.yaml\n")
+
+    class Contract(FakeGitHubClient):
+        def clone(self, repo, workdir):
+            super().clone(repo, workdir)
+            (workdir / "gojira.yaml").write_text("name: watson\nclass: agent\n")
+
+    class OwnBase(FakeGitHubClient):
+        def clone(self, repo, workdir):
+            super().clone(repo, workdir)
+            base = workdir / "k8s" / "base"
+            base.mkdir(parents=True)
+            (base / "extra.yaml").write_text("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: extra}\n")
+            (base / "kustomization.yaml").write_text("resources:\n  - extra.yaml\n")
+
+    for i, gh in enumerate([HandBuilt(), Contract(), OwnBase()]):
+        work = tmp_path / str(i)
+        work.mkdir()
+        result, _ = _onboard(work, gh, auto_merge=False, seed=SEED)
+        assert result.completed
+        needs = read_app_needs((work / "gojira.yaml").read_text())
+        assert needs.get("service_account") != "agent-watson"
+        assert "watson-slack" not in needs.get("secrets_from_optional", [])
+        mount = needs.get("data_mount")
+        assert mount is None or mount.pvc != "agent-watson-data"
+        assert not (work / "k8s" / "base" / "storage.yaml").exists()
+
+
+def test_a_seed_is_read_as_sent_or_refused():
+    """What a seed asks for is what the contract says, in the shape gojira.yaml
+    takes; a value of another shape is refused rather than coerced (review of
+    #140: `{a: 1}` became the name "{'a': 1}", `true` the string "True",
+    `fs_group: -5` quietly 999)."""
+    from gojira.generator import seed_needs
+
+    read = seed_needs({"env": {"A": "1"}, "data_mount": {"pvc": "d", "path": "/d"},
+                       "secret_mounts": [{"name": "pem", "path": "/secrets", "optional": True}],
+                       "token_mounts": [{"audience": "https://example.com/x", "path": "/t"}]})
+    assert read["env_vars"] == {"A": "1"}
+    assert (read["data_mount"].pvc, read["data_mount"].fs_group) == ("d", 999)
+    assert read["secret_mounts"][0].optional is True
+    assert (read["token_mounts"][0].audience, read["token_mounts"][0].path) == ("https://example.com/x", "/t")
+    for bad in ({"env": {"A": 1}}, {"service_account": {"a": 1}}, {"secrets_from": [""]},
+                {"data_mount": {"pvc": "d", "path": "/d", "fs_group": "x"}},
+                {"data_mount": {"pvc": "d", "path": "relative"}},
+                {"config_mounts": [{"name": "c", "path": "/c", "mode": 420}]},
+                {"token_mounts": [{"audience": "a b", "path": "/t"}]},
+                {"token_mounts": [{"audience": "a", "path": "t"}]},
+                {"token_mounts": [{"audience": "a", "path": "/t", "expirationSeconds": 60}]},
+                # two for one audience: the pod would get one of them
+                {"token_mounts": [{"audience": "a", "path": "/t"}, {"audience": "a", "path": "/u"}]}):
+        with pytest.raises(ValueError):
+            seed_needs(bad)
+
+
+def test_seed_files_are_named_core_objects_that_build_once():
+    """A seed file kustomize would refuse is refused at the door, since the seed
+    cannot be changed afterwards: nesting past the parser's depth, metadata
+    that is not a mapping, an object with no name, two files for one object,
+    a kind from another API group."""
+    from gojira.generator import check_seed_files
+
+    cm = "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: same}\n"
+    check_seed_files({"a.yaml": cm})
+    for bad in ({"a.yaml": "kind: ConfigMap\nx: " + "[" * 5000 + "]" * 5000},
+                {"a.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata: x\n"},
+                {"a.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata: {labels: {a: b}}\n"},
+                {"a.yaml": cm, "b.yaml": cm},
+                {"a.yaml": "apiVersion: acme.io/v1\nkind: ConfigMap\nmetadata: {name: x}\n"}):
+        with pytest.raises(ValueError):
+            check_seed_files(bad)

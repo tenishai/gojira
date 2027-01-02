@@ -52,9 +52,25 @@ class Cluster(Base):
     location: Mapped[str] = mapped_column(String(63))
     gke_cluster: Mapped[str] = mapped_column(String(63))
     ar_repo: Mapped[str] = mapped_column(String(255))  # shared AR repo for this project
+    # How this cluster's control plane is reached, by Gojira itself and by the
+    # generated CI: "dns" = GKE's IAM-authenticated DNS endpoint, which works
+    # from anywhere (GitHub-hosted runners, a laptop off the VPN) and needs
+    # allowExternalTraffic on the cluster; "internal" = the private endpoint
+    # IP, for an install whose runners and operators sit inside the cluster's
+    # network, so the control plane stays closed to the internet (2026-11-18).
+    access: Mapped[str] = mapped_column(String(16), default="dns", server_default="dns")
+    # Whether GKE runs the cluster's nodes for you (Autopilot). Autopilot
+    # refuses some pod shapes, an image volume among them, so an agent's files
+    # are fetched by a container that runs first instead (2026-12-18). NULL =
+    # not asked yet: Google answers at registration, or at the next provision
+    # for a cluster registered before this column.
+    autopilot: Mapped[bool | None] = mapped_column(default=None, nullable=True)
     created_at: Mapped[datetime] = mapped_column(default=utcnow, server_default=func.now())
 
     environments: Mapped[list["Environment"]] = relationship(back_populates="cluster")
+
+
+CLUSTER_ACCESS = ("dns", "internal")
 
 
 class App(Base):
@@ -69,7 +85,9 @@ class App(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     name: Mapped[str] = mapped_column(String(63))
-    repo_full_name: Mapped[str] = mapped_column(String(255))  # owner/repo
+    # owner/repo; NULL for an app deployed from a stored contract (issue #198).
+    # Typed str for the many repo-path callers, which run only when has_repo.
+    repo_full_name: Mapped[str] = mapped_column(String(255), nullable=True)
     installation_id: Mapped[int]                              # GitHub App installation
     workload_class: Mapped[str] = mapped_column(String(16))
     status: Mapped[AppStatus] = mapped_column(String(16), default=AppStatus.PENDING)
@@ -77,11 +95,31 @@ class App(Base):
     # Caller-created repos (cortex) opt in to auto-merging the setup PR — the
     # one-click deploy contract. Human-connected repos keep the review gate.
     auto_merge_setup_pr: Mapped[bool] = mapped_column(default=False, server_default="0")
+    # The caller that connected this app says the repo's owner handed its
+    # deploy files to the platform: `gojira.yaml`, `k8s/` and the generated
+    # workflows are Gojira's to write there, and its pull requests are merged
+    # without a person. It lifts the two refusals auto-merge alone keeps (an
+    # adopted repo, a seed). A repo nobody handed over keeps the review gate.
+    handed_over: Mapped[bool] = mapped_column(default=False, server_default="0")
     # What the identity steps made or adopted for this app, so delete can
     # reverse exactly that without re-reading the contract:
     # {"gsa_by_project": {project: email}, "adopted": bool, "roles": [...],
     #  "bindings": [[project, gsa, member]]}. NULL: no identity declared.
     run_identity_json: Mapped[str | None] = mapped_column(Text)
+    # What a programmatic caller asked the FIRST setup PR to carry beside
+    # Gojira's own files (POST /api/v1/apps `seed`): {"needs": {...contract
+    # keys...}, "base_files": {name: text}, "note": "..."}. Kept on the row
+    # because every provision run renders from a fresh clone; read only while
+    # the repo has no contract and no `k8s/` of its own. NULL: none.
+    setup_seed_json: Mapped[str | None] = mapped_column(Text)
+    # An app deployed from a contract alone (issue #198): the gojira.yaml text,
+    # the record of what runs. Such an app has no repository
+    # (`repo_full_name` is ""), no setup PR and no Actions run: Gojira renders
+    # this, copies the image it names and applies the result itself.
+    contract: Mapped[str | None] = mapped_column(Text)
+    # The files such an app keeps in k8s/base beside what Gojira renders (a
+    # PVC, a ServiceAccount, an ExternalSecret), as {name: text}; JSON.
+    base_files_json: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(default=utcnow, server_default=func.now())
 
     environments: Mapped[list["Environment"]] = relationship(
@@ -91,6 +129,21 @@ class App(Base):
         back_populates="app", order_by="ProvisionStep.id"
     )
     events: Mapped[list["Event"]] = relationship(back_populates="app")
+
+    @property
+    def base_files(self) -> dict[str, str]:
+        import json
+        try:
+            files = json.loads(self.base_files_json or "{}")
+        except ValueError:
+            return {}
+        return files if isinstance(files, dict) else {}
+
+    @property
+    def has_repo(self) -> bool:
+        """Deployed from a repository (the setup-PR-and-CI path) rather than
+        from a stored contract (issue #198)."""
+        return bool(self.repo_full_name)
 
 
 class Environment(Base):

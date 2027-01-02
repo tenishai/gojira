@@ -1,8 +1,8 @@
 ---
 card: arch-card:gojira-auth
-updated: 2026-10-13
+updated: 2026-12-12
 anchor: gojira/web/auth.py sha=a1241f6cfab86d6380710dc2c8a3085cd6b5e5e5
-anchor: gojira/config.py sha=81d0c1a076b719f8d684775f63c297864b62ad9c
+anchor: gojira/config.py sha=182e8faee8004ce921130fc7dbb1eca52d282117
 ---
 # auth — three independent front-door mechanisms
 
@@ -48,3 +48,11 @@ API: `install`, `identity_from`, `allowed`, `api_token_error` (web/auth.py);
 `AuthConfig` (config.py).
 
 CHANGE 2026-10-13: build_args may reference a repository variable as ${NAME}; CIConfig.repo_variables (GOJIRA_REPO_VARIABLES) names the values and SetRepoVariables sets them; an unknown reference refuses the provision (#102).
+
+CHANGE 2026-10-23: config.py — ObserveClusterConfig defaults are noto/noto-observe; the GOJIRA_OBSERVE_CLUSTERS string accepts name=namespace/service_account (auth untouched).
+
+CHANGE 2026-11-13: config.py — Config.version (GOJIRA_VERSION, set by bootstrap from the checkout's nearest release tag) names the running build; /healthz carries it and stays identity-exempt, the footer shows it. Auth untouched.
+
+CHANGE 2026-12-10: config.py — Config.releases (GOJIRA_RELEASES, default ghcr.io/tenishai/gojira) names where Gojira's own release images are published; the Clusters page's card and `POST /gojira/upgrade` (and its /api/v1 twin, bearer-gated like the rest) read it (#178). Auth untouched.
+
+CHANGE 2026-12-12: config.py — `${VAR:-default}` interpolation takes the default when the variable is unset OR empty (shell semantics); bootstrap writes blank knobs as empty values and the install ConfigMap's defaults must win over them (v1.7.0's card listed a registry named ""). Auth untouched.

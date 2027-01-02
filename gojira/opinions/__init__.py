@@ -30,6 +30,10 @@ class HPA(BaseModel):
 class Probe(BaseModel):
     type: str  # http | tcp | exec
     path: str | None = None
+    # Seconds the kubelet waits for an answer; None = Kubernetes' default of 1.
+    # One second is short for a single process that also does work: a busy
+    # moment reads as a dead one, and three in a row restart the pod.
+    timeout_seconds: int | None = None
 
 
 class WorkloadClass(BaseModel):
@@ -43,6 +47,12 @@ class WorkloadClass(BaseModel):
     # live consumer per app token, and RollingUpdate's surge pod briefly runs
     # two — events split round-robin during every deploy.
     strategy: str | None = None
+    # Seconds a pod keeps answering after it is told to stop, before the stop
+    # signal reaches the app (a preStop pause); 0 = none. Behind a load
+    # balancer that sends to pods directly, the pod is told to stop before it
+    # leaves the balancer's list, so without a pause a roll fails the requests
+    # that land in that gap. The grace period is raised by the same amount.
+    stop_pause_seconds: int = 0
 
 
 class SizingOpinions(BaseModel):

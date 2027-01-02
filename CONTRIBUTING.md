@@ -7,7 +7,7 @@ Issues and pull requests are welcome.
 Needs Python 3.11+.
 
 ```bash
-make dev        # creates venv/ and installs the package with dev extras
+make dev        # creates venv/ from uv.lock (pinned versions; needs uv)
 ```
 
 ## Run tests and lint
@@ -32,7 +32,25 @@ To run the UI locally against your own `gh` and `gcloud` sessions, see
 Do not commit secrets (`gojira.env`, `*.pem`); both are gitignored.
 
 By contributing you agree your work is licensed under the project's
-AGPL-3.0-or-later license.
+MIT license.
+
+## Cut a release
+
+A release is a tag on `main`; the version lives in the tag and nowhere on
+`main` (`pyproject.toml` reads it from git at build time), so there is no
+bump and no release pull request:
+
+```bash
+make release VERSION=v1.2.0   # tags the commit, publishes the release
+```
+
+`scripts/release.sh` refuses to run off `main`, with tracked changes, behind
+`origin/main`, for a tag that exists here or on origin, or on a commit whose
+CI has not passed. Then it tags, pushes the tag and publishes a GitHub release
+with generated notes; the pushed tag also runs the PyPI workflow (RELEASING.md).
+Nothing in it pushes to `main`. Installs that check out the tag build
+`gojira:v1.2.0@sha256:<digest>`; between releases an install names its build
+`v1.2.0-<n>-g<commit>`.
 
 ## Using AI tools
 
@@ -41,7 +59,7 @@ responsible for every line you submit: understand it, test it, and be able to
 explain it in review. Say in the pull request description which AI tools you
 used. Crediting the agent with a `Co-Authored-By:` trailer is optional. Don't
 submit code a tool reproduced from a source whose license isn't compatible with
-AGPL-3.0.
+the MIT license.
 
 ## Developer Certificate of Origin
 

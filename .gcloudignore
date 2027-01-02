@@ -1,3 +1,8 @@
+# What the image build leaves out of its context. Only files git does not
+# track: the build stage reads the version from .git (issue #169) and a tracked
+# file missing from the context reads as a dirty tree, which changes the
+# version. Local state and secrets live beside the checkout, untracked, and
+# must never be uploaded.
 venv/
 .venv/
 *.egg-info/
@@ -5,11 +10,20 @@ __pycache__/
 *.pyc
 .pytest_cache/
 .ruff_cache/
-.git/
-gojira.db
-tests/
-docs/
-terraform/
-deploy/
-*.md
-!README.md
+dist/
+build/
+*.db
+*.sqlite3
+gojira.env
+.env
+*.pem
+secrets/
+terraform/.terraform/
+terraform/*.tfstate
+terraform/*.tfstate.*
+terraform/terraform.tfvars
+scratch*.txt
+CLAUDE.local.md
+.idea/
+.vscode/
+.DS_Store

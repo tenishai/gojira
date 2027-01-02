@@ -32,6 +32,12 @@ spec:
 {% if spec.ksa_name %}
       serviceAccountName: {{ spec.ksa_name }}
 {% endif %}
+{% if stop_pause %}
+      # The pod pauses {{ stop_pause }}s before its stop signal (lifecycle.preStop below):
+      # a load balancer that sends to pods directly keeps sending for a moment
+      # after the pod is told to stop. The app keeps its 30s to finish after that.
+      terminationGracePeriodSeconds: {{ grace }}
+{% endif %}
 {% if spec.data_mount %}
       securityContext:
         fsGroup: {{ spec.data_mount.fs_group }}
@@ -48,6 +54,20 @@ spec:
 {% if spec.effective_arch == "arm64" %}
       tolerations:
         - { key: kubernetes.io/arch, operator: Equal, value: arm64, effect: NoSchedule }
+{% endif %}
+{% if spec.bundle_fetched %}
+      # Autopilot refuses an image volume, so the bundle is fetched into /bundle
+      # before the app starts, as the pod's own identity, on every start.
+      initContainers:
+        - name: bundle
+          image: {{ bundle_fetcher }}
+          command: ["/busybox/sh", "-c", "set -eo pipefail; gcrane export \"$BUNDLE\" - | tar -xf - -C /bundle"]
+          env:
+            - name: BUNDLE
+              value: {{ spec.bundle_image }}
+          volumeMounts:
+            - name: bundle
+              mountPath: /bundle
 {% endif %}
       containers:
         - name: app
@@ -66,19 +86,29 @@ spec:
               value: {{ v | quoted }}
 {% endfor %}
 {% endif %}
-{% if spec.secrets_from or spec.config_from %}
+{% if spec.secrets_from or spec.secrets_from_optional or spec.config_from %}
           envFrom:
 {% for secret in spec.secrets_from %}
             - secretRef:
                 name: {{ secret }}
+{% endfor %}
+{% for secret in spec.secrets_from_optional %}
+            - secretRef:
+                name: {{ secret }}
+                optional: true
 {% endfor %}
 {% for cm in spec.config_from %}
             - configMapRef:
                 name: {{ cm }}
 {% endfor %}
 {% endif %}
-{% if spec.data_mount or spec.config_mounts or spec.secret_mounts %}
+{% if spec.data_mount or spec.config_mounts or spec.secret_mounts or spec.token_mounts or spec.bundle_image %}
           volumeMounts:
+{% if spec.bundle_image %}
+            - name: bundle
+              mountPath: /bundle
+              readOnly: true
+{% endif %}
 {% if spec.data_mount %}
             - name: data
               mountPath: {{ spec.data_mount.path }}
@@ -89,6 +119,11 @@ spec:
 {% if m.key %}
               subPath: {{ m.key }}
 {% endif %}
+              readOnly: true
+{% endfor %}
+{% for m in spec.token_mounts %}
+            - name: {{ m.volume }}
+              mountPath: {{ m.path }}
               readOnly: true
 {% endfor %}
 {% endif %}
@@ -107,6 +142,12 @@ spec:
 {% if cls.limits.gpu %}
               nvidia.com/gpu: {{ cls.limits.gpu }}
 {% endif %}
+{% if stop_pause %}
+          lifecycle:
+            preStop:
+              sleep:
+                seconds: {{ stop_pause }}
+{% endif %}
 {% if "readiness" in probes %}
           readinessProbe:
 {% if probes["readiness"].type == "http" %}
@@ -119,6 +160,9 @@ spec:
 {% endif %}
             initialDelaySeconds: 5
             periodSeconds: 10
+{% if probes["readiness"].timeout_seconds %}
+            timeoutSeconds: {{ probes["readiness"].timeout_seconds }}
+{% endif %}
 {% endif %}
 {% if "liveness" in probes %}
           livenessProbe:
@@ -132,9 +176,21 @@ spec:
 {% endif %}
             initialDelaySeconds: 15
             periodSeconds: 20
+{% if probes["liveness"].timeout_seconds %}
+            timeoutSeconds: {{ probes["liveness"].timeout_seconds }}
 {% endif %}
-{% if spec.data_mount or spec.config_mounts or spec.secret_mounts %}
+{% endif %}
+{% if spec.data_mount or spec.config_mounts or spec.secret_mounts or spec.token_mounts or spec.bundle_image %}
       volumes:
+{% if spec.bundle_fetched %}
+        - name: bundle
+          emptyDir: {}
+{% elif spec.bundle_image %}
+        - name: bundle
+          image:
+            reference: {{ spec.bundle_image }}
+            pullPolicy: Always
+{% endif %}
 {% if spec.data_mount %}
         - name: data
           persistentVolumeClaim:
@@ -149,5 +205,17 @@ spec:
         - name: {{ m.volume }}
           secret:
             secretName: {{ m.name }}
+{% if m.optional %}
+            optional: true
+{% endif %}
+{% endfor %}
+{% for m in spec.token_mounts %}
+        - name: {{ m.volume }}
+          projected:
+            sources:
+              - serviceAccountToken:
+                  audience: {{ m.audience | quoted }}
+                  expirationSeconds: 3600
+                  path: token
 {% endfor %}
 {% endif %}

@@ -79,19 +79,19 @@ the next CI run deploys the new size.
 
 | Class | Requests | Limits | HPA | Probes |
 |---|---|---|---|---|
-| `web` | 250m / 256Mi | 500m / 512Mi | 70% CPU, 2–10 | readiness + liveness HTTP `/health` |
+| `web` | 250m / 256Mi | 500m / 512Mi | 70% CPU, 2–10 | readiness + liveness HTTP `/health`, 10 s stop pause |
 | `worker` | 500m / 512Mi | 1 / 1Gi | — | liveness TCP |
-| `agent` | 250m / 512Mi | 1 / 1Gi | — (Recreate, single consumer) | readiness + liveness HTTP `/healthz` |
-| `gateway` | 250m / 256Mi | 500m / 512Mi | — (Recreate, single replica) | readiness + liveness HTTP `/healthz` |
+| `agent` | 250m / 512Mi | 1 / 1Gi | — (Recreate, single consumer) | readiness + liveness HTTP `/healthz`, 3s deadline |
+| `gateway` | 250m / 256Mi | 500m / 512Mi | — (Recreate, single replica) | readiness + liveness HTTP `/healthz`, 3s deadline |
 | `cron` | 250m / 256Mi | 1 / 1Gi | — | — |
-| `heavy` | 1 / 1Gi | 2 / 2Gi | 70% CPU, 2–6 | readiness + liveness |
+| `heavy` | 1 / 1Gi | 2 / 2Gi | 70% CPU, 2–6 | readiness + liveness, 10 s stop pause |
 | `gpu` | 1 / 4Gi + 1 GPU | 2 / 8Gi + 1 GPU | — | liveness |
 
 Burstable QoS by default (requests < limits): Guaranteed QoS at low
 utilization wastes nodes. Ephemeral storage always explicit. Overrides live in
 `gojira.yaml` and **require a justification** — and once the rightsizing loop
 has measured your app, Gojira writes that justification for you. All opinions
-live in [`gojira/opinions/`](gojira/opinions/) — visible, documented,
+live in [`gojira/opinions/`](https://github.com/tenishai/gojira/tree/main/gojira/opinions/) — visible, documented,
 overridable. That's the point of the tool.
 
 By default an app serves HTTP on **8080** with `/health` and `/metrics`, so
@@ -99,6 +99,16 @@ probes and scrape configs need zero per-app configuration. An app that
 listens elsewhere or answers `/alive` says so in `gojira.yaml` (`port:`,
 `health:`), and adopt mode reads both from the deployment it already runs:
 nothing about an app's SDK or runtime decides whether Gojira can host it.
+
+## Install
+
+Gojira is on PyPI as `tenish-gojira` (Python 3.11 or newer):
+
+```bash
+pip install tenish-gojira
+```
+
+The quickstart below works from a clone, which also holds the `deploy/` manifests, scripts and Terraform the package doesn't ship.
 
 ## Quickstart
 
@@ -114,18 +124,19 @@ App required:
 
 ```bash
 git clone https://github.com/tenishai/gojira && cd gojira
-python3 -m venv venv && venv/bin/pip install -e .
-venv/bin/python -m gojira.web          # UI on http://localhost:8080 (same as `make run`)
+uv sync --locked                        # the pinned dependency set, into .venv
+uv run python -m gojira.web            # UI on http://localhost:8080
 ```
 
 It binds `127.0.0.1:8080`; set `GOJIRA_HOST` and `GOJIRA_PORT` to change that.
 
-Then in the UI: **Clusters** → register your GKE cluster (registration probes
-connectivity before accepting) → **Connect repo** → pick a repo with a
-`Dockerfile` at its root, choose a class and environments → merge the setup PR
-it opens → push to main. Your app deploys.
+Then in the UI: **Clusters** → **Add a cluster** (Gojira checks it can reach
+the cluster before adding it) → **Add an app** → **A GitHub repository** → pick a repo with a
+`Dockerfile` at its root (or a `gojira.yaml` whose `image:` names a published
+image), choose a class and environments → merge the setup PR it opens → push
+to main. Your app deploys.
 
-### Production-shaped sandbox (~16 minutes)
+### Production-shaped sandbox (~12 minutes)
 
 Runs Gojira *in-cluster* under Workload Identity with a GitHub App — the way
 you'd run it for a team. One values file, one command each way:
@@ -137,13 +148,16 @@ make uninstall                         # all of it gone again, and checked
 ```
 
 Every optional knob — front door hostname and IAP members, Gojira's own
-allowlist, namespace labels, the sizing agent image, the argus observe image and clusters — lives in `gojira.env`
+allowlist, namespace labels, the sizing agent image, the noto observe image and clusters — lives in `gojira.env`
 too; nothing under `deploy/` is edited by hand, and rerunning `make install`
-applies changes.
+applies changes. Every release publishes `ghcr.io/tenishai/gojira:vX.Y.Z`:
+`make install` at a release tag copies it instead of building, and a running
+install's Clusters page offers the newest release with one button, the same
+way its apps are upgraded.
 
 The full walkthrough — GitHub App setup, connecting a demo app, exercising
 drift capture — is in
-[docs/install.md](docs/install.md). `make uninstall` removes it again, apps
+[docs/install.md](https://github.com/tenishai/gojira/blob/main/docs/install.md). `make uninstall` removes it again, apps
 first and cluster last, and fails if anything of Gojira's is still in the
 project. Rebuilding from nothing is the same command; the platform's state
 that matters lives in your repos, and survives.
@@ -151,7 +165,7 @@ that matters lives in your repos, and survives.
 ### Existing cluster (brownfield)
 
 Already have a cluster? Leave `GOJIRA_TERRAFORM` empty and let
-[scripts/prepare-project.sh](scripts/prepare-project.sh) run instead — it grants the
+[scripts/prepare-project.sh](https://github.com/tenishai/gojira/blob/main/scripts/prepare-project.sh) run instead — it grants the
 same platform identity (APIs, GSA, roles, AR, Workload Identity) into your
 existing project, then `bootstrap.sh` proceeds unchanged with `CLUSTER`
 pointed at your cluster:
@@ -175,10 +189,10 @@ curl -X POST http://<gojira>/api/v1/usage \
   -d @usage_profile.json
 ```
 
-See [`tests/fixtures/usage_profile.json`](tests/fixtures/usage_profile.json)
+See [`tests/fixtures/usage_profile.json`](https://github.com/tenishai/gojira/blob/main/tests/fixtures/usage_profile.json)
 for the exact contract. Anything that can compute a p95 can feed the loop.
 Our own producer, gojira-sizing-agent, is a separate repo that isn't
-published yet; Gojira deploys it from the Clusters page ("Deploy agent":
+published yet; Gojira deploys it from the Clusters page (Resource tracking → "Turn on":
 mints the cluster token, applies RBAC + CronJob, grants metrics access, runs
 a first sweep) when `sizing.agent_image` names a build of it. Without one,
 that button stays off and everything else works.
@@ -213,10 +227,10 @@ in-cluster) · a test suite with golden-file snapshots for everything generated.
 
 ## Docs
 
-[Design](docs/design.md) · [Install walkthrough](docs/install.md) ·
-[GitHub App setup](docs/github-app-setup.md) ·
-[Environments](docs/environments.md) ·
-[Sizing loop design](docs/sizing-feedback-design.md)
+[Design](https://github.com/tenishai/gojira/blob/main/docs/design.md) · [Install walkthrough](https://github.com/tenishai/gojira/blob/main/docs/install.md) ·
+[GitHub App setup](https://github.com/tenishai/gojira/blob/main/docs/github-app-setup.md) ·
+[Environments](https://github.com/tenishai/gojira/blob/main/docs/environments.md) ·
+[Sizing loop design](https://github.com/tenishai/gojira/blob/main/docs/sizing-feedback-design.md)
 
 ## How this was built
 
@@ -231,8 +245,15 @@ have had AI help.
 In this repo, "Ember (SRE AI)" in docs and pull requests is the agent Shaz pairs
 with. Its commits name the Claude model in the trailer, not Ember.
 
+## Community
+
+[CONTRIBUTING.md](https://github.com/tenishai/gojira/blob/main/CONTRIBUTING.md) for how to work on Gojira, [CODE_OF_CONDUCT.md](https://github.com/tenishai/gojira/blob/main/CODE_OF_CONDUCT.md)
+for how we treat each other, [SUPPORT.md](https://github.com/tenishai/gojira/blob/main/SUPPORT.md) for where questions go,
+[SECURITY.md](https://github.com/tenishai/gojira/blob/main/SECURITY.md) for reporting a vulnerability, [RELEASING.md](https://github.com/tenishai/gojira/blob/main/RELEASING.md)
+for how a version ships, and [CHANGELOG.md](https://github.com/tenishai/gojira/blob/main/CHANGELOG.md) for what changed.
+
 ## License
 
-[AGPL-3.0-or-later](LICENSE)
+[MIT](https://github.com/tenishai/gojira/blob/main/LICENSE)
 
 Copyright (C) 2026 tenish and the gojira contributors

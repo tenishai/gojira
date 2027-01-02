@@ -14,8 +14,10 @@ semantics.
 """
 
 import logging
+import time
 import re
 from abc import ABC, abstractmethod
+from concurrent.futures import ThreadPoolExecutor
 
 from gojira.shell import CommandRunner
 
@@ -57,6 +59,32 @@ class GCPError(RuntimeError):
     """A gcloud command failed for a reason other than 'not found'."""
 
 
+class ImagesLeft(GCPError):
+    """An app's image teardown deleted some of its images and could not delete
+    the rest: `deleted` is how many went, so the summary counts them."""
+
+    def __init__(self, message: str, deleted: int):
+        super().__init__(message)
+        self.deleted = deleted
+
+
+# The registry takes a moment to forget a deleted index: a manifest it listed
+# is still "referenced by parent" for some seconds after (the trial's teardown,
+# 2026-12-20: four of five apps left one or two manifests that the uninstall's
+# purge then deleted minutes later). Refused manifests are tried again after
+# these pauses, in seconds; tests stand the sleep in.
+IMAGE_RETRY_PAUSES = (0.0, 2.0, 5.0, 10.0, 20.0)
+_sleep = time.sleep
+
+
+def _error_line(text: str) -> str:
+    """The line of a gcloud failure that says why. gcloud opens its stderr with
+    chatter ("Digests:", "Delete request issued.", "Waiting for operation...")
+    and puts the cause on a later line that starts with ERROR."""
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    return next((line for line in lines if line.startswith("ERROR")), lines[-1] if lines else text)
+
+
 class GCPClient(ABC):
     """The GCP operations the provisioner needs. Implementations must be idempotent."""
 
@@ -84,9 +112,9 @@ class GCPClient(ABC):
     @abstractmethod
     def wif_provider_exists(self, project: str, pool: str, provider: str) -> bool: ...
 
+    @abstractmethod
     def wif_provider_condition(self, project: str, pool: str, provider: str) -> str:
         """The provider's attribute condition, verbatim ("" when none)."""
-        ...
 
     def set_wif_provider_owners(
         self, project: str, pool: str, provider: str, owners: list[str]
@@ -118,8 +146,24 @@ class GCPClient(ABC):
     def create_artifact_repo(self, project: str, location: str, repo: str) -> None: ...
 
     @abstractmethod
-    def get_gke_credentials(self, project: str, location: str, cluster: str) -> str:
-        """Populate local kubeconfig for the cluster; return the context name."""
+    def repo_has_binding(self, project: str, location: str, repo: str, member: str, role: str) -> bool: ...
+
+    @abstractmethod
+    def add_repo_binding(self, project: str, location: str, repo: str, member: str, role: str) -> None:
+        """A role on one Artifact Registry repository, not the whole project."""
+        ...
+
+    @abstractmethod
+    def get_gke_credentials(self, project: str, location: str, cluster: str, access: str = "dns") -> str:
+        """Populate local kubeconfig for the cluster; return the context name.
+
+        `access` is the cluster's (models.CLUSTER_ACCESS): "dns" reaches the
+        IAM-authenticated DNS endpoint, "internal" the private endpoint IP."""
+        ...
+
+    @abstractmethod
+    def cluster_is_autopilot(self, project: str, location: str, cluster: str) -> bool:
+        """Whether GKE runs the cluster's nodes for you (Autopilot)."""
         ...
 
     @abstractmethod
@@ -166,6 +210,15 @@ class GCPClient(ABC):
         ...
 
     @abstractmethod
+    def copy_image(self, source: str, target: str) -> None:
+        """Copy the image at `source` (a full reference, by tag or digest) to
+        `target` (`repo:tag`), every platform of it, so that target's digest
+        is source's. The upgrade of an app deployed from `image:` (issue
+        #178): Gojira's own copy into the install's registry, where the
+        generated CI used to run `crane copy` on someone's runner."""
+        ...
+
+    @abstractmethod
     def image_digest(self, image: str, tag: str) -> str | None:
         """The sha256 digest the registry holds for image:tag, or None when the
         tag doesn't exist (that commit was never built and pushed here). The
@@ -173,13 +226,61 @@ class GCPClient(ABC):
         at deploy time."""
         ...
 
+    @abstractmethod
+    def list_tags(self, repository: str) -> list[tuple[str, str]]:
+        """Every `(tag, digest)` the registry holds for a repository, or the
+        newest ones where listing them all costs a call per tag. The app
+        page's release picker (issue #182) reads a contract's `releases:`
+        repository through this and keeps the tags above the running one."""
+        ...
+
+
+# How many release tags list_tags asks a non-Google registry about: a digest
+# there is a call per tag (made in parallel), and a picker shows the newest
+# few anyway.
+RELEASE_TAGS = 20
+DIGEST_WORKERS = 8
+_VERSION = re.compile(r"v?(\d+(?:\.\d+)*)")
+
+
+def version_key(tag: str) -> tuple[int, ...] | None:
+    """The version a tag spells (`v0.4.33`, `1.2`, `v3`), as a tuple that sorts,
+    or None for a tag that is not one (`latest`, a commit sha, `v1.2.0-rc1`):
+    only plain versions are offered as releases. A version carries a `v` or a
+    dot: a bare run of digits is a commit sha that happens to have no letters
+    (`3361944`), and one of those sorted above every real release once."""
+    tag = tag.strip()
+    m = _VERSION.fullmatch(tag)
+    if not m or not (tag.startswith("v") or "." in tag):
+        return None
+    return tuple(int(x) for x in m.group(1).split("."))
+
 
 class GcloudClient(GCPClient):
     """gcloud-backed GCPClient. Each method maps to one or two gcloud commands."""
 
-    def __init__(self, runner: CommandRunner | None = None, gcloud: str = "gcloud"):
+    def copy_image(self, source: str, target: str) -> None:
+        # crane, not gcloud: gcloud copies nothing between registries. Every
+        # Artifact Registry or GCR host involved is logged into with this
+        # process's own token (Workload Identity in the pod, the operator's
+        # gcloud on a laptop); a public source such as ghcr.io needs none.
+        token = self._exec("auth", "print-access-token")
+        hosts = {ref.split("/", 1)[0] for ref in (source, target)}
+        for host in sorted(h for h in hosts if h.endswith((".pkg.dev", "gcr.io"))):
+            result = self._run(
+                [self._crane, "auth", "login", host, "-u", "oauth2accesstoken", "--password-stdin"],
+                stdin=token,
+            )
+            if result.returncode != 0:
+                raise GCPError(f"crane auth login {host} failed: {result.stderr or result.stdout}")
+        result = self._run([self._crane, "copy", source, target])
+        if result.returncode != 0:
+            raise GCPError(f"crane copy {source} -> {target} failed: {result.stderr or result.stdout}")
+
+    def __init__(self, runner: CommandRunner | None = None, gcloud: str = "gcloud", crane: str = "crane"):
         self._run = (runner or CommandRunner()).run
         self._gcloud = gcloud
+        self._crane = crane
 
     # --- helpers -------------------------------------------------------------
 
@@ -370,6 +471,20 @@ class GcloudClient(GCPClient):
             "--repository-format=docker", f"--location={location}", f"--project={project}",
         )
 
+    def repo_has_binding(self, project: str, location: str, repo: str, member: str, role: str) -> bool:
+        out = self._exec(
+            "artifacts", "repositories", "get-iam-policy", repo,
+            f"--location={location}", f"--project={project}", "--format=json",
+        )
+        return _policy_has(out, member, role)
+
+    def add_repo_binding(self, project: str, location: str, repo: str, member: str, role: str) -> None:
+        self._exec(
+            "artifacts", "repositories", "add-iam-policy-binding", repo,
+            f"--location={location}", f"--project={project}",
+            f"--member={member}", f"--role={role}",
+        )
+
     # --- gke -----------------------------------------------------------------
 
 
@@ -399,15 +514,58 @@ class GcloudClient(GCPClient):
             if len(parts) == 2 and parts[0] == tag:
                 return parts[1]
         return None
-    def get_gke_credentials(self, project: str, location: str, cluster: str) -> str:
-        # The pipeline has already ensured DNS access (ensure_cluster_dns_access);
-        # the default endpoint form writes a private IP that is unreachable
-        # off-VPC and silently clobbers the shared kubeconfig.
+    def list_tags(self, repository: str) -> list[tuple[str, str]]:
+        host = repository.split("/", 1)[0]
+        if host.endswith((".pkg.dev", "gcr.io")):
+            # One call: Artifact Registry lists every tag with its digest.
+            result = self._run([
+                self._gcloud, "artifacts", "docker", "tags", "list", repository,
+                "--format=value(tag,version)",
+            ])
+            if result.returncode != 0:
+                raise GCPError(f"tags list {repository} failed: {result.stderr}")
+            rows = [line.split() for line in result.stdout.splitlines()]
+            return [(r[0], r[1]) for r in rows if len(r) == 2]
+        # Any other registry: crane lists the tags, and a digest is a call per
+        # tag, so only the version-like tags are asked about, newest first,
+        # no more than RELEASE_TAGS of them, and in parallel: one after another
+        # the page took fourteen seconds to say what runs. A public registry
+        # needs no login; a private one would be logged into like copy_image's
+        # hosts.
+        result = self._run([self._crane, "ls", repository])
+        if result.returncode != 0:
+            raise GCPError(f"crane ls {repository} failed: {result.stderr or result.stdout}")
+        tags = [t for t in result.stdout.split() if version_key(t) is not None]
+        tags.sort(key=version_key, reverse=True)  # type: ignore[arg-type]
+        tags = tags[:RELEASE_TAGS]
+
+        def digest(tag: str) -> str:
+            got = self._run([self._crane, "digest", f"{repository}:{tag}"])
+            return got.stdout.strip() if got.returncode == 0 else ""
+
+        with ThreadPoolExecutor(max_workers=DIGEST_WORKERS) as pool:
+            digests = list(pool.map(digest, tags))
+        return [(tag, d) for tag, d in zip(tags, digests, strict=True) if d]
+
+    def get_gke_credentials(self, project: str, location: str, cluster: str, access: str = "dns") -> str:
+        # "dns": the pipeline has already ensured DNS access (ensure_cluster_dns_access);
+        # the default endpoint form writes a private IP that is unreachable off-VPC
+        # and silently clobbers the shared kubeconfig. "internal": that private IP
+        # on purpose, from a Gojira that runs inside the cluster's network.
+        endpoint = "--internal-ip" if access == "internal" else "--dns-endpoint"
         self._exec(
             "container", "clusters", "get-credentials", cluster,
-            f"--location={location}", f"--project={project}", "--dns-endpoint",
+            f"--location={location}", f"--project={project}", endpoint,
         )
         return f"gke_{project}_{location}_{cluster}"
+
+    def cluster_is_autopilot(self, project: str, location: str, cluster: str) -> bool:
+        out = self._exec(
+            "container", "clusters", "describe", cluster,
+            f"--location={location}", f"--project={project}",
+            "--format=value(autopilot.enabled)",
+        )
+        return out.strip().lower() == "true"
 
     def dns_access_enabled(self, project: str, location: str, cluster: str) -> bool:
         out = self._exec(
@@ -450,17 +608,59 @@ class GcloudClient(GCPClient):
         return True
 
     def delete_app_images(self, ar_repo: str, name: str) -> int:
+        """A multi-arch image is an index plus one manifest per platform, and
+        the registry refuses to delete a manifest an index still lists
+        ("manifest is referenced by parent manifests"). `image:` copies whole
+        indexes, so list order decided whether an app's teardown succeeded
+        (2026-10-22: litellm went, cabal/liminal/kobo failed). Tagged digests,
+        the indexes deploys pinned, go first; a manifest whose parent was an
+        untagged index (a tag that later moved) is retried after a pause.
+
+        gcloud's word is not the registry's: a delete it reports as failed may
+        have gone through (the trial's Remove press, 2026-12-20: every app lost
+        one digest to "Permission denied on operation ... (or it may not
+        exist)" while gcloud polled the delete's own operation, and the repo
+        was empty at the sweep). After any error but the registry's refusal
+        the registry is asked whether the digest is still there: gone counts
+        as deleted, and the other digests are still tried. What stays is
+        named by its error line, not gcloud's opening chatter ("Digests:")."""
         image = f"{ar_repo}/{name}"
         out = self._list_or_empty(
-            "artifacts", "docker", "images", "list", image, "--format=value(DIGEST)",
+            "artifacts", "docker", "images", "list", image,
+            "--include-tags", "--format=value(DIGEST,TAGS)",
         )
-        digests = [line.strip() for line in out.splitlines() if line.strip()]
-        for digest in digests:
-            self._exec(
-                "artifacts", "docker", "images", "delete", f"{image}@{digest}",
-                "--delete-tags", "--quiet",
-            )
-        return len(digests)
+        rows = [line.split("\t") for line in out.splitlines() if line.strip()]
+        pending = [r[0].strip() for r in sorted(rows, key=lambda r: not (len(r) > 1 and r[1].strip()))]
+        deleted = 0
+        left: list[str] = []
+        for pause in IMAGE_RETRY_PAUSES:
+            if pause:
+                _sleep(pause)
+            refused = []
+            for digest in pending:
+                try:
+                    self._exec(
+                        "artifacts", "docker", "images", "delete", f"{image}@{digest}",
+                        "--delete-tags", "--quiet",
+                    )
+                    deleted += 1
+                except GCPError as exc:
+                    if "referenced by parent" in str(exc):
+                        refused.append(digest)
+                    elif self._exists("artifacts", "docker", "images", "describe", f"{image}@{digest}"):
+                        left.append(f"{image}@{digest}: {_error_line(str(exc))}")
+                    else:
+                        deleted += 1   # gcloud lost track of a delete that went
+            pending = refused
+            if not pending:
+                break
+        if pending:
+            left.append(
+                f"{len(pending)} manifest(s) of {image} still referenced by a parent after "
+                f"{sum(IMAGE_RETRY_PAUSES):.0f}s of retries")
+        if left:
+            raise ImagesLeft("; ".join(left), deleted)
+        return deleted
 
 
 def _policy_has(policy_json: str, member: str, role: str) -> bool:

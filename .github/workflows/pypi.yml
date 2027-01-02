@@ -1,0 +1,112 @@
+# The package on PyPI: what a pushed vX.Y.Z tag turns into, as tenish-gojira.
+#
+#   1. the tag is vX.Y.Z-shaped and points at a commit on main; the version is the tag's
+#      (pyproject.toml declares none: setuptools-scm reads the nearest v* tag, issue #169)
+#   2. the sdist and wheel, built at the tag with SOURCE_DATE_EPOCH set to the commit time
+#      (a re-run with the same setuptools builds the same wheel; the sdist keeps file
+#      mtimes), checked with `twine check --strict`
+#   3. both published to PyPI by Trusted Publishing
+#
+# This workflow does not run the tests: a tag is cut from a main commit whose CI passed,
+# and step 1 refuses a tag that isn't on main.
+#
+# Two jobs, as pypa's publish action asks. `build` checks, builds and runs twine with only
+# `contents: read`: `uv build` and `twine` fetch unpinned packages from PyPI, and none of
+# that code may run where an upload token can be minted. `pypi` holds `id-token: write`,
+# runs in the `pypi` environment, and only downloads `build`'s files and publishes them,
+# on a tag only. The upload needs a trusted publisher on pypi.org for tenish-gojira naming this
+# repository, pypi.yml and the `pypi` environment (RELEASING.md step 7). No PyPI token
+# is stored here. skip-existing lets a re-run of a published tag pass. A dry run from a
+# branch builds and checks only:
+#   gh workflow run pypi.yml --ref main
+name: pypi
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: pypi-${{ github.ref_name }}
+  cancel-in-progress: false
+jobs:
+  build:
+    name: PyPI build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3
+
+      - name: The tag names the version (a branch is a dry run)
+        # The package has no version on main: setuptools-scm reads the nearest
+        # v* tag at build time (issue #169). On a tag the version is the tag's;
+        # the build step below checks the wheel is named exactly that, which
+        # fails if the checkout is not at the tag or the tag is not vX.Y.Z-shaped.
+        # A dry run names the version the checkout would build.
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            case "$GITHUB_REF_NAME" in v[0-9]*.[0-9]*.[0-9]*) ;; *) echo "::error::$GITHUB_REF_NAME is not a vX.Y.Z tag"; exit 1;; esac
+            VERSION="${GITHUB_REF_NAME#v}"
+          else
+            VERSION="$(uv run --no-project --with 'setuptools-scm>=8' python -m setuptools_scm)"
+            echo "::notice::dry run from $GITHUB_REF_NAME: build and check only; nothing is published"
+          fi
+          echo "the build is version $VERSION"
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+
+      - name: A tag points at a commit on main
+        if: github.ref_type == 'tag'
+        run: |
+          set -euo pipefail
+          git merge-base --is-ancestor HEAD origin/main \
+            || { echo "::error::$GITHUB_REF_NAME is not on main; tag a merged main commit"; exit 1; }
+
+      - name: Build the sdist and wheel, and check them
+        run: |
+          set -euo pipefail
+          SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)" uv build --out-dir dist
+          ls dist
+          for f in "dist/tenish_gojira-$VERSION-py3-none-any.whl" "dist/tenish_gojira-$VERSION.tar.gz"; do
+            [ -f "$f" ] || { echo "::error::expected $f"; exit 1; }
+          done
+          [ "$(ls dist | wc -l)" -eq 2 ] || { echo "::error::dist holds more than the sdist and wheel"; exit 1; }
+          uvx twine check --strict dist/*
+          (cd dist && sha256sum -- *) | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: python-dist
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  pypi:
+    name: PyPI
+    needs: [build]
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment:
+      name: pypi
+      url: https://pypi.org/p/tenish-gojira
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: python-dist
+          path: dist/
+
+      - name: Publish to PyPI (a tag only)
+        if: github.ref_type == 'tag'
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086  # v1.14.3
+        with:
+          skip-existing: true

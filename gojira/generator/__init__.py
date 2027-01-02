@@ -12,24 +12,90 @@ Each env carries its own project-scoped identity, so envs may span projects.
 Opinion: every Gojira app listens on port 8080 and serves /health and
 /metrics. This uniformity is what makes generated probes and scrape configs
 work without per-app configuration.
+
+Stable surface (tenishai/agora#74): `render(GeneratorSpec) -> dict[str, str]`
+and `GeneratorSpec` are what a deploy target other than this repo's
+provisioner builds on (a `kubernetes` target applies what `render` returns,
+minus the CI workflow and the GKE-only objects). From 2026-12-07 a change to
+either name, to a `GeneratorSpec` field, or to the set of paths `render`
+returns gets a CHANGELOG line, and a removal is deprecated for a release
+first. The rendered *contents* follow the opinions and may change between
+releases; the CHANGELOG says when they do.
 """
 
 import hashlib
 import json
 import logging
+from typing import Any
 import re
 import shlex
 
 import yaml
 from jinja2 import Environment, PackageLoader, StrictUndefined
-from pydantic import BaseModel, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from gojira.opinions import WORKLOAD_CLASSES, WorkloadClass, load_sizing
 
 log = logging.getLogger(__name__)
 
 APP_PORT = 8080
+# The longest a pod may keep answering before its stop signal (issue #173).
+STOP_PAUSE_MAX = 300
+# Kubernetes' own default grace period, which the stop pause is added to.
+DEFAULT_GRACE_SECONDS = 30
 ARCHES = ("amd64", "arm64")
+
+# What fetches an agent's bundle on a cluster that refuses an image volume
+# (Autopilot): Google's gcrane, which signs in as the pod's own identity, in
+# the build that carries a shell and tar. Pinned by digest: the project
+# publishes `debug` as a moving tag only (checked 2026-12-18; gcrane 8a72a424,
+# amd64 and arm64).
+BUNDLE_FETCHER = (
+    "gcr.io/go-containerregistry/gcrane"
+    "@sha256:af38137800c3f26df6a80abde9176f88739b81e3e0dc4d80ed5f38be9d3b39dd"
+)
+# The kustomize the generated workflow fetches onto a runner that has none
+# (GitHub's hosted runners carry their own). Version and the sha256 of each
+# linux tarball from the release's checksums.txt; bump both together.
+KUSTOMIZE = {
+    "version": "v5.8.3",
+    "sha256": {
+        "amd64": "cb9e31198d3f63b44848bd0afc4c8efc56e6cfef9c93a4a39a211940e6decd61",
+        "arm64": "9867b76482cfc6d25b546abc1d2b5a32bd137505aba640649b4b378f64f6d68f",
+    },
+}
+# The PyYAML the generated contract check fetches when the runner's python3
+# has none (GitHub's bare actions-runner image: python3, no pip). One wheel
+# per python3 and machine the check knows, keyed "cp<major><minor>-<uname -m>",
+# each pinned by the sha256 PyPI publishes. A runner outside this table is told
+# to carry python3-yaml in its image; apt is never tried (Canonical's mirrors
+# hung every prod build for 15 minutes on 2026-12-01).
+_PYYAML_FILES = "https://files.pythonhosted.org/packages"
+PYYAML = {
+    "version": "6.0.3",
+    "wheels": {
+        "cp312-x86_64": (
+            f"{_PYYAML_FILES}/8b/9d/b3589d3877982d4f2329302ef98a8026e7f4443c765c46cfecc8858c6b4b/"
+            "pyyaml-6.0.3-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+            "ba1cc08a7ccde2d2ec775841541641e4548226580ab850948cbfda66a1befcdc",
+        ),
+        "cp312-aarch64": (
+            f"{_PYYAML_FILES}/ed/23/7a778b6bd0b9a8039df8b1b1d80e2e2ad78aa04171592c8a5c43a56a6af4/"
+            "pyyaml-6.0.3-cp312-cp312-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl",
+            "9149cad251584d5fb4981be1ecde53a1ca46c891a79788c0df828d2f166bda28",
+        ),
+        "cp313-x86_64": (
+            f"{_PYYAML_FILES}/74/27/e5b8f34d02d9995b80abcef563ea1f8b56d20134d8f4e5e81733b1feceb2/"
+            "pyyaml-6.0.3-cp313-cp313-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+            "0f29edc409a6392443abf94b9cf89ce99889a1dd5376d94316ae5145dfedd5d6",
+        ),
+        "cp313-aarch64": (
+            f"{_PYYAML_FILES}/50/31/b20f376d3f810b9b2371e72ef5adb33879b25edb7a6d072cb7ca0c486398/"
+            "pyyaml-6.0.3-cp313-cp313-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl",
+            "ee2922902c45ae8ccada2c5b501ab86c36525b883eff4255313a253a3160861c",
+        ),
+    },
+}
 
 # Kinds the app's deploy identity (roles/container.developer) cannot create
 # and must not: a base holding one fails every deploy after twenty retries
@@ -85,6 +151,14 @@ class EnvSpec(BaseModel):
     location: str            # GKE cluster location
     gke_cluster: str
     ar_repo: str             # e.g. us-central1-docker.pkg.dev/<project>/apps
+    # How the generated CI reaches the control plane: "dns" (GKE's IAM-
+    # authenticated DNS endpoint, from anywhere) or "internal" (the private
+    # endpoint IP, from a runner inside the cluster's network). The cluster's
+    # registration says which (models.Cluster.access).
+    access: str = "dns"
+    # GKE runs the nodes (Autopilot), which refuses an image volume: an agent's
+    # files then come from a container that runs first (models.Cluster.autopilot).
+    autopilot: bool = False
     wif_provider: str        # full resource name of the WIF provider
     gsa_email: str
     copy_from: str | None = None  # env name to crane-copy from; None = build
@@ -232,6 +306,10 @@ def read_app_needs(gojira_yaml_text: str) -> dict:
     needs: dict = {}
     if isinstance(doc.get("secrets_from"), list):
         needs["secrets_from"] = [str(s) for s in doc["secrets_from"] if s]
+    if isinstance(doc.get("secrets_from_optional"), list):
+        needs["secrets_from_optional"] = [str(s) for s in doc["secrets_from_optional"] if s]
+    if isinstance(doc.get("bundle_image"), str) and doc["bundle_image"].strip():
+        needs["bundle_image"] = doc["bundle_image"].strip()
     if isinstance(doc.get("config_from"), list):
         needs["config_from"] = [str(s) for s in doc["config_from"] if s]
     if doc.get("service_account"):
@@ -247,6 +325,21 @@ def read_app_needs(gojira_yaml_text: str) -> dict:
     health = doc.get("health")
     if isinstance(health, str) and health.startswith("/"):
         needs["health"] = health
+    # How long a probe waits for the app's answer, in seconds. A class opinion
+    # sets one for the one-pod classes (gateway, agent); an app that leaves such
+    # a class, or whose health check is slow by nature, says its own here. Not
+    # a bool (True is 1), and 1-60: Kubernetes' floor is 1, and a minute is a
+    # probe that no longer probes.
+    timeout = doc.get("health_timeout_seconds")
+    if isinstance(timeout, int) and not isinstance(timeout, bool) and 1 <= timeout <= 60:
+        needs["health_timeout_seconds"] = timeout
+    # Seconds the pod keeps answering before the stop signal reaches the app
+    # (`stop_pause_seconds:`). The web and heavy classes pause 10 by opinion;
+    # an app behind a slower balancer says more, one with no balancer in front
+    # says 0. Not a bool, and 0-300: five minutes is a pod that will not stop.
+    pause = doc.get("stop_pause_seconds")
+    if isinstance(pause, int) and not isinstance(pause, bool) and 0 <= pause <= STOP_PAUSE_MAX:
+        needs["stop_pause_seconds"] = pause
     raw_admin = doc.get("admin_port")
     # bool is an int in Python, so `admin_port: true` would render
     # `containerPort: True` and break every apply until hand-fixed; and an
@@ -266,12 +359,27 @@ def read_app_needs(gojira_yaml_text: str) -> dict:
         needs["config_mounts"] = cms
     if secrets := _read_mounts(doc.get("secret_mounts"), SecretMount):
         needs["secret_mounts"] = secrets
+    if tokens := _read_token_mounts(doc.get("token_mounts")):
+        needs["token_mounts"] = tokens
     if isinstance(doc.get("identity"), dict):
         needs["identity"] = Identity.model_validate(doc["identity"])
     if isinstance(doc.get("cluster_roles"), list):
         needs["cluster_roles"] = [str(r) for r in doc["cluster_roles"] if r]
+    if isinstance(doc.get("namespace_labels"), dict):
+        # A YAML `true` is a bool; a label value is a string, and the gate that
+        # reads it (a NetworkPolicy, a caller allowlist) compares "true".
+        needs["namespace_labels"] = {
+            str(k): (str(v).lower() if isinstance(v, bool) else str(v))
+            for k, v in doc["namespace_labels"].items() if k
+        }
     if isinstance(doc.get("build_args"), dict):
         needs["build_args"] = {str(k): str(v) for k, v in doc["build_args"].items() if k}
+    if isinstance(doc.get("image"), str) and doc["image"].strip():
+        needs["published_image"] = doc["image"].strip()
+    if isinstance(doc.get("releases"), str) and doc["releases"].strip():
+        needs["releases"] = doc["releases"].strip().rstrip("/")
+    if isinstance(doc.get("schedule"), str) and doc["schedule"].strip():
+        needs["schedule"] = doc["schedule"].strip()   # a cron app's own; read back on every render
     if doc.get("arch") in ARCHES:
         needs["arch"] = doc["arch"]  # said, so kept — even amd64 on an arm64 platform
     if isinstance(doc.get("node_selector"), dict):
@@ -346,13 +454,32 @@ def infer_app_needs(deployment_text: str) -> dict:
         if isinstance(path, str) and path.startswith("/"):
             needs["health"] = path
             break
-    secrets = [
-        e["secretRef"]["name"]
+    refs = [
+        e["secretRef"]
         for e in c0.get("envFrom") or []
         if isinstance(e, dict) and e.get("secretRef", {}).get("name")
     ]
+    secrets = [r["name"] for r in refs if not r.get("optional")]
     if secrets:
         needs["secrets_from"] = secrets
+    optional = [r["name"] for r in refs if r.get("optional")]
+    if optional:
+        needs["secrets_from_optional"] = optional
+    image_by_volume = {
+        v["name"]: v["image"]["reference"]
+        for v in pod.get("volumes") or []
+        if isinstance(v, dict) and (v.get("image") or {}).get("reference")
+    }
+    for m in c0.get("volumeMounts") or []:
+        if isinstance(m, dict) and m.get("name") in image_by_volume and m.get("mountPath") == "/bundle":
+            needs["bundle_image"] = image_by_volume[m["name"]]
+            break
+    for init in pod.get("initContainers") or []:
+        # The Autopilot shape: a container named bundle fetches $BUNDLE first.
+        if isinstance(init, dict) and init.get("name") == "bundle":
+            ref = next((e.get("value") for e in init.get("env") or [] if e.get("name") == "BUNDLE"), "")
+            if ref:
+                needs["bundle_image"] = str(ref)
     configs = [
         e["configMapRef"]["name"]
         for e in c0.get("envFrom") or []
@@ -394,11 +521,28 @@ def infer_app_needs(deployment_text: str) -> dict:
         for v in pod.get("volumes") or []
         if isinstance(v, dict) and (v.get("secret") or {}).get("secretName")
     }
+    # The pod's own token for one audience: a projected volume that holds
+    # that token as the file `token` and nothing else. Any other projection
+    # (more sources, another file name) is not this need and stays unlearned.
+    audience_by_volume: dict = {}
+    for v in pod.get("volumes") or []:
+        if not (isinstance(v, dict) and v.get("name")):
+            continue
+        sources = (v.get("projected") or {}).get("sources")
+        if not (isinstance(sources, list) and len(sources) == 1 and isinstance(sources[0], dict)):
+            continue
+        token = sources[0].get("serviceAccountToken")
+        if len(sources[0]) == 1 and isinstance(token, dict) and token.get("path") == "token":
+            audience_by_volume[v["name"]] = token.get("audience")
+    token_mounts: list[dict] = []
     for m in c0.get("volumeMounts") or []:
         if not (isinstance(m, dict) and m.get("mountPath")):
             continue
         key = str(m.get("subPath") or "")
-        if m.get("name") in cm_by_volume:
+        if m.get("name") in audience_by_volume:
+            if not key:  # one file of it mounted alone is another shape
+                token_mounts.append({"audience": audience_by_volume[m["name"]], "path": m["mountPath"]})
+        elif m.get("name") in cm_by_volume:
             needs.setdefault("config_mounts", []).append(
                 ConfigMount(name=cm_by_volume[m["name"]], path=str(m["mountPath"]), key=key)
             )
@@ -406,6 +550,8 @@ def infer_app_needs(deployment_text: str) -> dict:
             needs.setdefault("secret_mounts", []).append(
                 SecretMount(name=secret_by_volume[m["name"]], path=str(m["mountPath"]), key=key)
             )
+    if tokens := _read_token_mounts(token_mounts):
+        needs["token_mounts"] = tokens
     return needs
 
 
@@ -473,13 +619,64 @@ class ConfigMount(FileMount):
 
 class SecretMount(FileMount):
     kind_prefix: str = "secret"
+    # `optional: true` mounts an empty directory until the Secret exists: a
+    # vendor credential a console writes after the app is up (bab's Datadog
+    # and GitHub keys, read live from the directory on every call, so a
+    # connect needs no restart — 2026-11-09). Required mounts keep the pod
+    # from starting without the object, which is right for a key the app
+    # cannot run without.
+    optional: bool = False
 
 
 def _read_mounts(raw, cls):
     out = []
     for m in raw if isinstance(raw, list) else []:
         if isinstance(m, dict) and m.get("name") and m.get("path"):
-            out.append(cls(name=str(m["name"]), path=str(m["path"]), key=str(m.get("key") or "")))
+            fields = {"name": str(m["name"]), "path": str(m["path"]), "key": str(m.get("key") or "")}
+            if cls is SecretMount:
+                fields["optional"] = bool(m.get("optional", False))
+            out.append(cls(**fields))
+    return out
+
+
+class TokenMount(BaseModel):
+    """The pod's own service-account token for one audience, read as a file.
+
+    An app that signs in to another service with its pod's own identity
+    needs a token made out to that service: the audience says who it is for,
+    and the service refuses a token made out to anyone else. `path` is a
+    directory and the token is the file `token` inside it. The token lives
+    an hour and the kubelet replaces it before then, so the app reads the
+    file on each use instead of keeping what it read at start.
+    """
+
+    audience: str
+    path: str
+
+    @property
+    def volume(self) -> str:
+        # A DNS label made from the audience, which may be a URL.
+        label = re.sub(r"[^a-z0-9]+", "-", self.audience.lower()).strip("-")
+        return f"token-{label}"[:63].rstrip("-")
+
+
+def _read_token_mounts(raw) -> list[TokenMount]:
+    out: list[TokenMount] = []
+    for m in raw if isinstance(raw, list) else []:
+        if not isinstance(m, dict):
+            continue
+        audience, path = m.get("audience"), m.get("path")
+        # Strings only: YAML reads `on` or `123` as something else, and a
+        # guess at what was meant would put another audience in the token.
+        if not (isinstance(audience, str) and audience.strip()):
+            continue
+        if not (isinstance(path, str) and path.startswith("/")):
+            continue
+        mount = TokenMount(audience=audience, path=path)
+        # A pod takes one mount per path and one volume per name; the first wins.
+        if any(mount.path == o.path or mount.volume == o.volume for o in out):
+            continue
+        out.append(mount)
     return out
 
 
@@ -489,12 +686,29 @@ class GeneratorSpec(BaseModel):
     workload_class: str
     environments: list[EnvSpec]
     default_branch: str = "main"
+    # A public repository's workflows run on GitHub's hosted runners outright
+    # and read no runner variable (issue #155; the rule every tenish repo
+    # adopted for going public: hosted runners only on public repos). The
+    # generated workflow runs on push and dispatch, never on pull_request, so
+    # this is the rule, not a fork hazard. Private repos read
+    # `vars.GOJIRA_CI_RUNNER`, which SetRepoVariables owns.
+    public_repo: bool = False
     schedule: str | None = None  # cron class only
     overrides: Overrides | None = None  # from the repo's gojira.yaml, if any
     # App needs (finding #12) — sourced from the repo's gojira.yaml, like
     # overrides. Rendered into the deployment; referenced objects stay
     # app-authored.
     secrets_from: list[str] = []
+    # Secrets the pod reads when they exist and boots without when they do not: a room
+    # wires an agent's Slack and env Secrets this way at birth, so adding them later is
+    # a Secret write and a restart, never a manifest change (tenishai/kobo#434).
+    secrets_from_optional: list[str] = []
+    # An OCI image whose filesystem is mounted read-only at /bundle, pulled by the node with
+    # its image-pull credentials and refreshed on every pod start (Kubernetes image volume,
+    # pullPolicy Always). A room's agent bundle travels this way so a change to it is a
+    # restart, not a build, and the pod holds no registry credential (tenishai/kobo#434).
+    # On Autopilot (no image volumes) it is fetched instead: see `bundle_fetched`.
+    bundle_image: str = ""
     config_from: list[str] = []  # envFrom ConfigMaps — non-secret config
     service_account: str = ""
     identity: Identity | None = None  # the pod's GCP identity, platform-made
@@ -503,9 +717,17 @@ class GeneratorSpec(BaseModel):
     # identity cannot create cluster-scoped RBAC and must not be able to
     # (issue #86), so the role is the operator's and the binding is Gojira's.
     cluster_roles: list[str] = []
+    # Labels the app's namespace must carry on every environment's cluster, for
+    # what gates on them (2026-11-17: sero admits a machine caller by the label
+    # `sero.dev/caller: "true"` on its namespace; the label had been hand-made on
+    # two namespaces and would not survive a reinstall). Gojira adds them to the
+    # namespace it made; the install's own labels (defaults.namespace_labels,
+    # the managed label) are not the app's to set.
+    namespace_labels: dict[str, str] = {}
     data_mount: DataMount | None = None
     config_mounts: list[ConfigMount] = []  # ConfigMaps read as files
     secret_mounts: list[SecretMount] = []  # Secrets read as files (key files)
+    token_mounts: list[TokenMount] = []  # the pod's own token, one per audience, read as a file
     # Arguments to `docker build`, from the contract and so from git: never a
     # secret. AR_TOKEN is the one the platform adds itself, as a BuildKit
     # secret mount (cabal#250), never a build arg. What a build
@@ -513,6 +735,18 @@ class GeneratorSpec(BaseModel):
     # version is the app's to declare (2026-09-30: the tenish stack's images
     # install private packages from an index named this way).
     build_args: dict[str, str] = {}
+    # A published image to deploy instead of building the repo (issue #108):
+    # a full reference, registry/path:tag or @digest. The generated CI copies
+    # it into the install's registry under the commit's tag; everything after
+    # that (digest pin, apply, rollback, promote) is the same as for a build.
+    published_image: str = ""
+    # Where new versions of that image are published (issue #182): a repository
+    # in any registry Gojira can read, `ghcr.io/<owner>/<name>` or an Artifact
+    # Registry path. The app page lists its tags above the running one and a
+    # press copies the chosen one into the repository `image:` names before
+    # the upgrade. Part of the contract, so where releases come from is a
+    # reviewed change like any other.
+    releases: str = ""
 
     def build_arg_refs(self) -> list[str]:
         """Repository variables the build args reference (`${NAME}` values)."""
@@ -532,6 +766,13 @@ class GeneratorSpec(BaseModel):
     # them, and adopt mode reads them from the deployment the app already runs.
     port: int = APP_PORT
     health: str = ""  # empty: the class's probe path
+    # Seconds a probe waits for the app (`health_timeout_seconds:` in gojira.yaml);
+    # None = the class opinion, and Kubernetes' 1 s where the class sets none.
+    health_timeout_seconds: int | None = None
+    # Seconds the pod keeps answering after it is told to stop (`stop_pause_seconds:`);
+    # None = the class opinion (web and heavy: 10, the rest none); 0 = no pause.
+    # Rendered as a preStop sleep, with the grace period raised by the same amount.
+    stop_pause_seconds: int | None = None
     # The CPU architecture the image is built for and the pod is scheduled
     # on. None: the contract did not say, so the platform's default applies
     # (defaults.arch; amd64 when the operator set none) — a platform fact
@@ -560,6 +801,16 @@ class GeneratorSpec(BaseModel):
         return self.identity.gsa or f"{self.app}-run@{env.project}.iam.gserviceaccount.com"
 
     @property
+    def bundle_fetched(self) -> bool:
+        """The bundle is fetched into /bundle by a container that runs first,
+        not mounted as an image volume: some environment's cluster is Autopilot,
+        which refuses image volumes. The fetch works on any cluster, and the
+        Deployment is shared by every environment, so one Autopilot cluster
+        decides for all. The pod reads the bundle as its own identity, which
+        GrantBundleRead lets read the bundle's repository."""
+        return bool(self.bundle_image) and any(e.autopilot for e in self.environments)
+
+    @property
     def effective_arch(self) -> str:
         return self.arch or self.platform_arch or "amd64"
 
@@ -573,6 +824,14 @@ class GeneratorSpec(BaseModel):
             raise ValueError(f"port must be 1-65535, got {self.port!r}")
         if self.health and not self.health.startswith("/"):
             raise ValueError(f"health must be an absolute path, got {self.health!r}")
+        if self.health_timeout_seconds is not None and not (1 <= self.health_timeout_seconds <= 60):
+            raise ValueError(
+                f"health_timeout_seconds must be 1-60, got {self.health_timeout_seconds!r}"
+            )
+        if self.stop_pause_seconds is not None and not (0 <= self.stop_pause_seconds <= STOP_PAUSE_MAX):
+            raise ValueError(
+                f"stop_pause_seconds must be 0-{STOP_PAUSE_MAX}, got {self.stop_pause_seconds!r}"
+            )
         if self.admin_port == self.port:
             raise ValueError("admin_port must differ from the app port")
         if self.arch is not None and self.arch not in ARCHES:
@@ -584,8 +843,6 @@ class GeneratorSpec(BaseModel):
                 f"unknown workload class {self.workload_class!r}, "
                 f"expected one of {WORKLOAD_CLASSES}"
             )
-        if self.workload_class == "cron" and not self.schedule:
-            raise ValueError("cron workload class requires a schedule")
         if not self.environments:
             raise ValueError("spec needs at least one environment")
         return self
@@ -717,7 +974,8 @@ def preserve_patches(
             key = (p.get("target"), p.get("patch"))
             if key in have_inline or key in seen_inline:
                 continue
-            target = p.get("target") if isinstance(p.get("target"), dict) else {}
+            raw_target = p.get("target")
+            target: dict = raw_target if isinstance(raw_target, dict) else {}
             kind, name = target.get("kind"), target.get("name")
             if keep_target is not None and kind and name and not keep_target(str(kind), str(name)):
                 continue
@@ -759,16 +1017,242 @@ def preserve_resources(existing_text: str, rendered_text: str, file_exists) -> s
     if not entries:
         return rendered_text
 
+    return add_resources(rendered_text, [e for e in entries if file_exists(e)])
+
+
+def add_resources(
+    rendered_text: str, entries: list[str], comment: str = "app-authored resources, preserved by Gojira:"
+) -> str:
+    """Append `entries` to a rendered base kustomization's `resources:`, under
+    a one-line comment saying whose they are. Entries the render already lists
+    are not repeated. Appended textually; the render's comments survive."""
     rendered = yaml.safe_load(rendered_text) or {}
     have = set(rendered.get("resources") or [])
-    keep = [e for e in entries if e not in have and file_exists(e)]
+    keep = [e for e in entries if e not in have]
     if not keep:
         return rendered_text
 
     sep = "" if rendered_text.endswith("\n") else "\n"
-    lines = ["  # app-authored resources, preserved by Gojira:"]
+    lines = [f"  # {comment}"]
     lines += [f"  - {e}" for e in keep]
     return f"{rendered_text}{sep}" + "\n".join(lines) + "\n"
+
+
+# A caller's seed for the first setup PR (POST /api/v1/apps `seed`): the
+# contract keys it may name, and the bounds on the files it may add.
+SEED_FILE_NAME = re.compile(r"[a-z0-9][a-z0-9-]*\.yaml")
+SEED_FILE_MAX = 8
+SEED_FILE_MAX_BYTES = 16 * 1024
+# What a seed file may hold: the objects a contract's own keys point at
+# (`service_account:`, `data_mount:`, `config_from:`) and nothing that grants.
+SEED_KINDS = frozenset({"ServiceAccount", "PersistentVolumeClaim", "ConfigMap"})
+# The contract keys a seed may set: what the pod reads and mounts. Not
+# `identity:` or `cluster_roles:`: those are granted by the steps that run
+# before the setup PR is opened, so from a seed they would take effect with
+# nobody having read them. Not the app's own image, port or build either.
+SEED_NEEDS = frozenset({
+    "service_account", "env", "secrets_from", "secrets_from_optional",
+    "config_from", "data_mount", "config_mounts", "secret_mounts", "token_mounts",
+})
+
+
+# A seed's `needs`, typed as gojira.yaml takes them and nothing looser. Strict:
+# JSON `true` is not the string "true", `{a: 1}` is not a name, and a key the
+# contract does not have is refused, so a wrong shape is turned away here
+# rather than coerced by the reader into something the pod reads differently
+# (review of #140). Names are DNS-1123 labels, paths are absolute.
+_NAME_RE = r"^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"
+_NAME = Field(pattern=_NAME_RE, max_length=253)
+_PATH = Field(pattern=r"^/\S*$", max_length=1024)
+_ENV_KEY = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+
+class _SeedDataMount(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+    pvc: str = _NAME
+    path: str = _PATH
+    fs_group: int = Field(default=999, ge=0, le=2**31 - 1)
+
+
+class _SeedConfigMount(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+    name: str = _NAME
+    path: str = _PATH
+    key: str = Field(default="", max_length=253)
+
+
+class _SeedSecretMount(_SeedConfigMount):
+    optional: bool = False
+
+
+class _SeedTokenMount(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+    audience: str = Field(pattern=r"^\S+$", max_length=253)
+    path: str = _PATH
+
+
+class SeedNeeds(BaseModel):
+    """The contract keys a seed may set (`SEED_NEEDS`), each in the shape
+    gojira.yaml takes. `identity` and `cluster_roles` are not fields: the
+    steps that run before the setup PR would grant them unreviewed."""
+
+    model_config = ConfigDict(strict=True, extra="forbid")
+    service_account: str | None = Field(default=None, pattern=_NAME_RE, max_length=253)
+    env: dict[str, str] | None = None
+    secrets_from: list[str] | None = None
+    secrets_from_optional: list[str] | None = None
+    config_from: list[str] | None = None
+    data_mount: _SeedDataMount | None = None
+    config_mounts: list[_SeedConfigMount] | None = None
+    secret_mounts: list[_SeedSecretMount] | None = None
+    token_mounts: list[_SeedTokenMount] | None = None
+
+    @model_validator(mode="after")
+    def _names_and_keys(self):
+        for key in ("secrets_from", "secrets_from_optional", "config_from"):
+            for name in getattr(self, key) or []:
+                if not re.fullmatch(_NAME_RE, name) or len(name) > 253:
+                    raise ValueError(f"{key}: {name!r} is not a Kubernetes object name")
+        for k in self.env or {}:
+            if not _ENV_KEY.fullmatch(k):
+                raise ValueError(f"env: {k!r} is not an environment variable name")
+        return self
+
+
+def seed_needs(needs: dict) -> dict:
+    """A seed's `needs` as GeneratorSpec updates: the same keys, read by the
+    same reader, as a repo's own gojira.yaml. Raises ValueError naming a key
+    a seed may not set (`SEED_NEEDS`), a value not in the shape the contract
+    takes (`SeedNeeds`), or one that would not read back from the written
+    contract as it was asked for: a caller that asked for something must not
+    find out from a pod that it was never rendered, nor a reviewer merge one
+    name and run another."""
+    if not isinstance(needs, dict):
+        raise ValueError("seed.needs must be a mapping of gojira.yaml keys")
+    refused = sorted(str(k) for k in needs if k not in SEED_NEEDS)
+    if refused:
+        raise ValueError(
+            "seed.needs: a seed sets only " + ", ".join(sorted(SEED_NEEDS))
+            + "; not " + ", ".join(refused)
+        )
+    try:
+        typed = SeedNeeds.model_validate(needs)
+    except ValidationError as exc:
+        where = sorted({".".join(str(p) for p in e["loc"]) or "needs" for e in exc.errors()})
+        raise ValueError("seed.needs: not in the shape gojira.yaml takes: " + ", ".join(where)) from exc
+    data = typed.model_dump(exclude_none=True)
+    read = read_app_needs(yaml.safe_dump(data))
+    # read_app_needs names one of these keys differently on the spec.
+    spec_key = {"env": "env_vars"}
+    # A list that reads back shorter lost an entry: the reader keeps the first
+    # of two token mounts that share a path or an audience's volume name.
+    dropped = sorted(
+        k for k in data
+        if spec_key.get(k, k) not in read
+        or (isinstance(data[k], list) and len(read[spec_key.get(k, k)]) != len(data[k]))
+    )
+    if dropped:
+        raise ValueError("seed.needs: not in the shape gojira.yaml takes: " + ", ".join(dropped))
+    # The contract is written by a template, not a YAML dumper, so a name
+    # such as `on`, `a #b` or one with a newline in it is one thing here and
+    # another in the merged file. Write it, read it back, and refuse a
+    # difference now rather than open a second pull request to undo it.
+    spec = GeneratorSpec.model_construct(
+        app="seed", repo_full_name="seed/seed", workload_class="service", environments=[],
+    ).model_copy(update=read)
+    back = read_app_needs(_t("gojira.yaml.j2", {"spec": spec}))
+    changed = sorted(k for k in data if back.get(spec_key.get(k, k)) != read[spec_key.get(k, k)])
+    if changed:
+        raise ValueError(
+            "seed.needs: would not read back from gojira.yaml as written: " + ", ".join(changed)
+        )
+    return read
+
+
+BASE_FILE_MAX = 32
+BASE_FILE_MAX_BYTES = 64 * 1024
+
+
+def check_base_files(base_files: dict) -> None:
+    """Refuse a contract app's base file (issue #198) that is not a plain
+    `<name>.yaml` holding named, namespaced Kubernetes objects. These are the
+    files a repository keeps in `k8s/base` beside what Gojira renders (a
+    PersistentVolumeClaim, a ServiceAccount with its annotation, an
+    ExternalSecret, a second Deployment); for an app without a repository
+    they travel with the contract. Cluster-scoped objects are refused for the
+    reason a repository's are (`cluster_roles:` is the way to cluster
+    access). Two files naming one object are refused: kustomize would."""
+    if not isinstance(base_files, dict):
+        raise ValueError("base_files must map a file name to its text")
+    if len(base_files) > BASE_FILE_MAX:
+        raise ValueError(f"base_files: at most {BASE_FILE_MAX} files")
+    seen: dict[tuple[str, str], str] = {}
+    for name, text in base_files.items():
+        if not isinstance(name, str) or not SEED_FILE_NAME.fullmatch(name) or name == "kustomization.yaml":
+            raise ValueError(f"base_files: {name!r} is not a plain <name>.yaml for k8s/base")
+        if not isinstance(text, str) or len(text.encode()) > BASE_FILE_MAX_BYTES:
+            raise ValueError(f"base_files: {name} must be text of at most {BASE_FILE_MAX_BYTES} bytes")
+        try:
+            docs = [d for d in yaml.safe_load_all(text) if d is not None]
+        except (yaml.YAMLError, RecursionError) as exc:
+            raise ValueError(f"base_files: {name} is not YAML") from exc
+        if not docs or not all(isinstance(d, dict) and isinstance(d.get("kind"), str) for d in docs):
+            raise ValueError(f"base_files: {name} must hold Kubernetes objects")
+        for doc in docs:
+            if doc["kind"] in CLUSTER_SCOPED_KINDS:
+                raise ValueError(
+                    f"base_files: {name} holds a {doc['kind']}, which is cluster-scoped: keep k8s/base to "
+                    "namespaced objects; for cluster access the operator applies the ClusterRole and the "
+                    "contract names it in `cluster_roles:`"
+                )
+            meta = doc.get("metadata")
+            obj = meta.get("name") if isinstance(meta, dict) else None
+            if not isinstance(obj, str) or not obj:
+                raise ValueError(f"base_files: {name}: every object needs metadata.name")
+            if (doc["kind"], obj) in seen:
+                raise ValueError(f"base_files: {name} and {seen[(doc['kind'], obj)]} both hold {doc['kind']} {obj}")
+            seen[(doc["kind"], obj)] = name
+
+
+def check_seed_files(base_files: dict) -> None:
+    """Refuse a seed file that is not a plain `<name>.yaml` holding named
+    core objects of the kinds a seed may add (`SEED_KINDS`): the objects a
+    contract key names, never one that grants access or runs something. Two
+    files naming the same object are refused too: kustomize would refuse the
+    build, and a seed cannot be changed once it is on the row."""
+    if not isinstance(base_files, dict):
+        raise ValueError("seed.base_files must map a file name to its text")
+    if len(base_files) > SEED_FILE_MAX:
+        raise ValueError(f"seed.base_files: at most {SEED_FILE_MAX} files")
+    seen: dict[tuple[str, str], str] = {}
+    for name, text in base_files.items():
+        if not isinstance(name, str) or not SEED_FILE_NAME.fullmatch(name) or name == "kustomization.yaml":
+            raise ValueError(f"seed.base_files: {name!r} is not a plain <name>.yaml in k8s/base")
+        if not isinstance(text, str) or len(text.encode()) > SEED_FILE_MAX_BYTES:
+            raise ValueError(f"seed.base_files: {name} must be text of at most {SEED_FILE_MAX_BYTES} bytes")
+        try:
+            docs = [d for d in yaml.safe_load_all(text) if d is not None]
+        except (yaml.YAMLError, RecursionError) as exc:  # nesting past the parser's depth is a RecursionError
+            raise ValueError(f"seed.base_files: {name} is not YAML") from exc
+        if not docs or not all(isinstance(d, dict) and isinstance(d.get("kind"), str) for d in docs):
+            raise ValueError(f"seed.base_files: {name} must hold Kubernetes objects")
+        for doc in docs:
+            if doc["kind"] not in SEED_KINDS:
+                raise ValueError(
+                    f"seed.base_files: {name} holds a {doc['kind']}; a seed adds only "
+                    + ", ".join(sorted(SEED_KINDS))
+                )
+            if doc.get("apiVersion") != "v1":
+                raise ValueError(f"seed.base_files: {name}: a {doc['kind']} has apiVersion v1")
+            meta = doc.get("metadata")
+            obj = meta.get("name") if isinstance(meta, dict) else None
+            if not isinstance(obj, str) or not obj:
+                raise ValueError(f"seed.base_files: {name}: every object needs metadata.name")
+            if (doc["kind"], obj) in seen:
+                raise ValueError(
+                    f"seed.base_files: {name} and {seen[(doc['kind'], obj)]} both hold {doc['kind']} {obj}"
+                )
+            seen[(doc["kind"], obj)] = name
 
 
 GENERATOR_KEYS = ("configMapGenerator", "secretGenerator", "generatorOptions")
@@ -837,6 +1321,12 @@ def stamp_contract(workflow_text: str, gojira_yaml_text: str) -> str:
 
 def render(spec: GeneratorSpec) -> dict[str, str]:
     """Render all artifacts for an app. Returns {repo-relative path: content}."""
+    if spec.workload_class == "cron" and not spec.schedule:
+        # Checked here and not when the spec is made: the provisioner builds
+        # the spec from the database and then applies the contract, and the
+        # schedule lives in the contract (issue #182 found a cron app whose
+        # every re-render died before gojira.yaml was read).
+        raise ValueError("cron workload class requires a schedule (schedule: in gojira.yaml)")
     sizing = load_sizing()
     cls = sizing.classes[spec.workload_class]
     if spec.overrides is not None:
@@ -852,11 +1342,23 @@ def render(spec: GeneratorSpec) -> dict[str, str]:
         if spec.overrides.hpa is not None and cls.hpa is not None:
             cls.hpa = spec.overrides.hpa.apply(cls.hpa)
     # Effective probes: the class's shape (http/tcp, which probes exist),
-    # with the contract's health path where the class probes over http.
-    probes = {
-        name: (p.model_copy(update={"path": spec.health}) if spec.health and p.type == "http" else p)
-        for name, p in cls.probes.items()
-    }
+    # with the contract's health path where the class probes over http, and
+    # the contract's deadline on every probe when it names one (it beats the
+    # class's: the app knows how slow its own health check is).
+    probes = {}
+    for name, p in cls.probes.items():
+        update: dict[str, Any] = {}
+        if spec.health and p.type == "http":
+            update["path"] = spec.health
+        if spec.health_timeout_seconds is not None:
+            update["timeout_seconds"] = spec.health_timeout_seconds
+        probes[name] = p.model_copy(update=update) if update else p
+    # The pause before the stop signal: the contract's where it says one (0 is
+    # a say), the class's otherwise. The grace period grows by the same amount
+    # so the app keeps the 30 seconds it had to finish after the signal.
+    stop_pause = (
+        spec.stop_pause_seconds if spec.stop_pause_seconds is not None else cls.stop_pause_seconds
+    )
     ctx = {
         "spec": spec,
         "cls": cls,
@@ -865,6 +1367,12 @@ def render(spec: GeneratorSpec) -> dict[str, str]:
         "port": spec.port,
         "is_cron": spec.workload_class == "cron",
         "has_service": _has_service(cls),
+        "kustomize": KUSTOMIZE,
+        "pyyaml": PYYAML,
+        "retired": retired_objects(spec, cls),
+        "stop_pause": stop_pause,
+        "grace": DEFAULT_GRACE_SECONDS + stop_pause,
+        "bundle_fetcher": BUNDLE_FETCHER,
     }
 
     files: dict[str, str] = {}
@@ -906,6 +1414,23 @@ def render(spec: GeneratorSpec) -> dict[str, str]:
 
     log.debug("rendered %d artifacts for %s (%s)", len(files), spec.app, spec.workload_class)
     return files
+
+
+def retired_objects(spec: GeneratorSpec, cls: WorkloadClass) -> list[str]:
+    """Objects Gojira renders for some class and not for this one, as
+    `kind/name` for `kubectl delete` (issue #172).
+
+    The generated deploy is `kubectl apply -k` with no prune, so a file that
+    leaves the render leaves the cluster only if something deletes its object.
+    An app that moves off an autoscaled class would otherwise keep its old
+    HorizontalPodAutoscaler, scaling a Deployment the new class means to hold
+    at one pod (on a single-writer volume: a second pod that cannot mount it).
+    The deploy step deletes these with `--ignore-not-found`, so a class that
+    never had them pays one no-op per deploy. A cron app renders none of this.
+    """
+    if cls.hpa or spec.workload_class == "cron":
+        return []
+    return [f"horizontalpodautoscaler/{spec.app}", f"poddisruptionbudget/{spec.app}"]
 
 
 def _has_service(cls: WorkloadClass) -> bool:

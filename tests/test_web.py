@@ -2,6 +2,7 @@
 end to end against in-memory fakes (no gcloud/git/kubectl)."""
 
 import inspect
+import json
 import time
 
 import pytest
@@ -10,7 +11,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
-from gojira import service
+from gojira import models, service
 from gojira.config import Config
 from gojira.github import SETUP_BRANCH
 from gojira.models import Base
@@ -83,9 +84,9 @@ def test_app_detail_renders_drift_panel(client, session_factory):
 
     r = client.get(f"/apps/{app_id}")
     assert r.status_code == 200
-    assert "Drift" in r.text
+    assert "Changes made outside Gojira" in r.text
     assert "containers.app.resources.requests.cpu" in r.text
-    assert "capture PR" in r.text and "/pull/1" in r.text
+    assert "pull request to match" in r.text and "/pull/1" in r.text
 
 
 def test_app_detail_offers_provision_again_when_healthy(client, session_factory):
@@ -101,9 +102,9 @@ def test_app_detail_offers_provision_again_when_healthy(client, session_factory)
     r = client.get(f"/apps/{app_id}")
     assert r.status_code == 200
     # a healthy app can re-provision without delete + reconnect
-    assert "Provision again" in r.text
+    assert "Run setup again" in r.text
     assert f"/apps/{app_id}/provision" in r.text
-    assert "Retry" not in r.text  # that label is the failed-state affordance
+    assert "Try again" not in r.text  # that label is the failed-state affordance
 
 
 def test_app_detail_keeps_retry_for_failed(client, session_factory):
@@ -117,8 +118,8 @@ def test_app_detail_keeps_retry_for_failed(client, session_factory):
         app_id = a.id
 
     r = client.get(f"/apps/{app_id}")
-    assert "Retry" in r.text
-    assert "Provision again" not in r.text
+    assert "Try again" in r.text
+    assert "Run setup again" not in r.text
 
 
 def test_register_cluster_via_form(client):
@@ -132,11 +133,11 @@ def test_register_cluster_via_form(client):
     )
     assert r.status_code == 200
     assert "dev-gke" in r.text
-    assert "us-central1-docker.pkg.dev/proj-a/apps" in r.text  # AR defaulted
+    assert "us-central1-docker.pkg.dev/proj-a/apps" in r.text.replace("<wbr>", "")  # AR defaulted
 
 
 def test_connect_requires_cluster(client):
-    assert "Register at least one" in client.get("/connect").text
+    assert "Add a cluster</a> first" in client.get("/connect").text
 
 
 def test_connect_lists_repos_from_github(client, session_factory):
@@ -176,12 +177,12 @@ def test_connect_provisions_and_status_reaches_terminal(client, session_factory)
             break
         time.sleep(0.1)
     assert "awaiting_pr" in text
-    assert "Setup PR" in text
+    assert "Review and merge it" in text
 
     detail = client.get(app_path)
     assert detail.status_code == 200
     assert "clips-api" in detail.text
-    assert "ensure_service_account" in detail.text  # scoped step rendered
+    assert "Create its deploy account" in detail.text  # scoped step rendered
     assert "@proj-a" in detail.text or "@proj-b" in detail.text
 
 
@@ -337,7 +338,7 @@ def test_redeploy_failure_surfaces_on_app_page(client, clients, session_factory)
 
     r = client.post(f"/apps/{app_id}/redeploy", follow_redirects=True)
     assert r.status_code == 200
-    assert "Redeploy failed" in r.text
+    assert "Couldn&#39;t deploy again" in r.text
     assert "workflow_dispatch" in r.text
 
 
@@ -501,6 +502,95 @@ def test_api_connect_echoes_auto_merge_setup_pr_on_status(client, session_factor
     assert status["auto_merge_setup_pr"] is True
 
 
+def test_api_connect_keeps_a_seed_and_refuses_one_it_could_not_render(client, session_factory):
+    """`seed` is the caller's share of the first setup PR. It is kept on the
+    row (every provision run renders from a fresh clone) and refused whole,
+    before anything is connected, when it names a key a seed may not set
+    (one gojira.yaml does not have, or one the platform would grant before
+    anyone read the pull request), a name the written contract would read
+    back as something else, a file that is not a plain object of the kinds a
+    seed may add, or asks for the pull request to be merged unreviewed."""
+    _register_three(session_factory)
+    account = "apiVersion: v1\nkind: ServiceAccount\nmetadata: {name: agent-clio}\n"
+    for seed in (
+        {"needs": {"service_acount": "agent-clio"}},
+        {"needs": {"data_mount": "agent-clio-data"}},
+        {"needs": {"identity": {"gcp_roles": ["roles/aiplatform.user"]}}},
+        {"needs": {"cluster_roles": ["node-reader"]}},
+        {"needs": {"secrets_from": ["clio-keys", "on"]}},
+        {"needs": {"service_account": "agent-clio\ncluster_roles: [node-reader]"}},
+        # the wrong shape is refused, never coerced: `true` is not "true", a map is not a name
+        {"needs": {"service_account": {"a": 1}}},
+        {"needs": {"service_account": ["agent-clio"]}},
+        {"needs": {"env": {"DEBUG": True, "X": None}}},
+        {"needs": {"env": {"bad key": "v"}}},
+        {"needs": {"secrets_from": [{"a": 1}]}},
+        {"needs": {"data_mount": {"pvc": "agent-clio-data", "path": "/data", "fs_group": -5}}},
+        {"needs": {"data_mount": {"pvc": "agent-clio-data", "path": "/data", "extra": 1}}},
+        {"base_files": {"odd.yaml": "kind: [ServiceAccount]\n"}},
+        # a file that would never build is refused now, not at every provision
+        {"base_files": {"deep.yaml": "kind: ConfigMap\nx: " + "[" * 5000 + "]" * 5000}},
+        {"base_files": {"meta.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata: x\n"}},
+        {"base_files": {"noname.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata: {labels: {a: b}}\n"}},
+        {"base_files": {"a.yaml": account, "b.yaml": account}},
+        {"base_files": {"crd.yaml": "apiVersion: acme.io/v1\nkind: ConfigMap\nmetadata: {name: x}\n"}},
+        {"base_files": {"../workflow.yaml": account}},
+        {"base_files": {"kustomization.yaml": account}},
+        {"base_files": {"role.yaml": "apiVersion: rbac.authorization.k8s.io/v1\nkind: RoleBinding\nmetadata: {name: x}\n"}},
+        {"base_files": {"notes.yaml": "just: words\n"}},
+    ):
+        refused = client.post("/api/v1/apps", json=_api_body(seed=seed))
+        assert refused.status_code == 422, seed
+    unreviewed = client.post("/api/v1/apps", json=_api_body(
+        seed={"needs": {"service_account": "agent-clio"}}, auto_merge_setup_pr=True))
+    assert unreviewed.status_code == 422
+    with session_factory() as s:
+        assert s.query(models.App).count() == 0
+
+    seed = {"needs": {"service_account": "agent-clio"}, "base_files": {"serviceaccount.yaml": account}, "note": "why"}
+    resp = client.post("/api/v1/apps", json=_api_body(seed=seed))
+    assert resp.status_code == 201
+    with session_factory() as s:
+        assert json.loads(s.get(models.App, resp.json()["id"]).setup_seed_json) == seed
+
+
+def test_api_a_handed_over_repo_merges_what_a_person_would_have_reviewed(client, session_factory, clients):
+    """`handed_over` is the caller's statement that the repo's owner gave its
+    deploy files to the platform. With it a seed may ride an auto-merged
+    setup PR; without auto-merge it means nothing and is refused; and an app
+    connected before its owner handed it over is told so on a provision
+    call, which merges from then on. Auto-merge alone still refuses a seed
+    (the test above)."""
+    _register_three(session_factory)
+    assert client.post("/api/v1/apps", json=_api_body(handed_over=True)).status_code == 422
+
+    def settled(app_id):
+        deadline = time.time() + 5
+        while time.time() < deadline:
+            status = client.get(f"/api/v1/apps/{app_id}").json()
+            if status["status"] in ("active", "awaiting_pr", "failed"):
+                return status
+            time.sleep(0.05)
+        return status
+
+    seed = {"needs": {"service_account": "agent-clio"}}
+    resp = client.post("/api/v1/apps", json=_api_body(seed=seed, auto_merge_setup_pr=True, handed_over=True))
+    assert resp.status_code == 201
+    status = settled(resp.json()["id"])
+    assert (status["status"], status["handed_over"]) == ("active", True)
+    assert clients.github.merged
+
+    later = client.post("/api/v1/apps", json=_api_body(name="otto", repo_full_name="acme/agent-otto"))
+    app_id = later.json()["id"]
+    assert settled(app_id)["status"] == "awaiting_pr"
+    assert client.post(f"/api/v1/apps/{app_id}/provision").status_code == 202   # no body: nothing changes
+    assert settled(app_id)["handed_over"] is False
+    assert client.post(f"/api/v1/apps/{app_id}/provision", json={"handed_over": True}).status_code == 202
+    with session_factory() as s:
+        row = s.get(models.App, app_id)
+        assert (row.auto_merge_setup_pr, row.handed_over) == (True, True)
+
+
 def test_api_connect_auto_merge_activates(client, session_factory, clients):
     _register_three(session_factory)
     resp = client.post("/api/v1/apps", json=_api_body(auto_merge_setup_pr=True))
@@ -575,6 +665,40 @@ def test_reprovision_of_auto_merge_app_merges_a_fresh_pr(session_factory):
     second_pr = gh.merged[-1]
     assert second_pr != first_pr
     assert gh.merged == [first_pr, second_pr]  # both PRs actually merged
+
+
+def test_provision_merges_once_github_has_judged_the_fresh_branch(session_factory, monkeypatch):
+    """#164 through provision_app: the room's repo answers `mergeable: null` for
+    two reads after the push and "Base branch was modified" to the first merge
+    (an avatar commit landed on main meanwhile). The app ends active with the
+    PR merged, not awaiting_pr with a clean PR nobody was told about."""
+    from gojira import steps
+    from gojira.github import GitHubError
+
+    monkeypatch.setattr(steps, "_sleep", lambda seconds: None)
+    gh = _RefreshingGitHubClient()
+    gh.mergeable_answers = [None, None, True]
+    gh.merge_errors = [GitHubError(
+        'merge PR … failed: 405 {"message":"Base branch was modified. Review and try the merge again."}',
+        status=405)]
+    clients = service.ProvisionClients(
+        gcp=FakeGCPClient(), github=gh, kubectl_for=KubectlFactory()
+    )
+    client = TestClient(create_app(session_factory, clients=clients))
+    _register_three(session_factory)
+
+    resp = client.post("/api/v1/apps", json=_api_body(auto_merge_setup_pr=True))
+    app_id = resp.json()["id"]
+    deadline = time.time() + 5
+    while time.time() < deadline:
+        status = client.get(f"/api/v1/apps/{app_id}").json()
+        if status["status"] in ("active", "failed"):
+            break
+        time.sleep(0.05)
+    assert status["status"] == "active"
+    assert gh.merged == ["https://github.com/acme/agent-clio/pull/1"] or len(gh.merged) == 1
+    assert gh.calls.count(f"merge_pr:{gh.merged[0]}") == 2
+    assert status["setup_pr_url"] in (None, "")
 
 
 def test_api_connect_no_dockerfile_422(session_factory):
@@ -991,8 +1115,8 @@ def test_rollback_banner_renders_with_revert_button(client, session_factory):
 
     r = client.get(f"/apps/{app_id}")
     assert r.status_code == 200
-    assert "was rolled back to" in r.text
-    assert "Open revert PR" in r.text
+    assert "went back to commit" in r.text
+    assert "open a pull request that undoes the newer commits" in r.text
     assert f"/apps/{app_id}/revert-pr" in r.text
     assert ("c" * 12) in r.text
 
@@ -1055,7 +1179,39 @@ def test_api_list_clusters(client, session_factory):
     _register_three(session_factory)
     clusters = client.get("/api/v1/clusters").json()["clusters"]
     assert {c["name"] for c in clusters} >= {"dev"}
-    assert {"name", "gcp_project", "location", "gke_cluster", "ar_repo"} == set(clusters[0])
+    assert {"name", "gcp_project", "location", "gke_cluster", "ar_repo", "access"} == set(clusters[0])
+    assert clusters[0]["access"] == "dns"
+
+
+def test_register_cluster_form_takes_access_and_the_page_shows_it(client):
+    r = client.post(
+        "/clusters",
+        data={"name": "prod", "gcp_project": "proj-b", "location": "us-east4",
+              "gke_cluster": "prod-gke", "ar_repo": "", "access": "internal"},
+        follow_redirects=True,
+    )
+    assert r.status_code == 200
+    assert '<option value="internal" selected>' in r.text
+    assert client.get("/api/v1/clusters").json()["clusters"][0]["access"] == "internal"
+
+
+def test_api_patch_cluster_access(client, session_factory):
+    _register_three(session_factory)
+    r = client.patch("/api/v1/clusters/dev", json={"access": "internal"})
+    assert r.status_code == 200 and r.json() == {"name": "dev", "access": "internal"}
+    assert next(c for c in client.get("/api/v1/clusters").json()["clusters"] if c["name"] == "dev")["access"] == "internal"
+    assert client.patch("/api/v1/clusters/dev", json={"access": "public"}).status_code == 422
+    assert client.patch("/api/v1/clusters/nope", json={"access": "dns"}).status_code == 404
+
+
+def test_api_patch_cluster_access_is_token_gated(session_factory, clients):
+    cfg = Config()
+    cfg.auth.api_token = "s3cr3t"
+    c = TestClient(create_app(session_factory, clients=clients, config=cfg))
+    _register_three(session_factory)
+    assert c.patch("/api/v1/clusters/dev", json={"access": "internal"}).status_code == 401
+    assert c.patch("/api/v1/clusters/dev", json={"access": "internal"},
+                   headers={"Authorization": "Bearer s3cr3t"}).status_code == 200
 
 
 def test_api_list_routes_are_token_gated(session_factory, clients):
@@ -1065,3 +1221,49 @@ def test_api_list_routes_are_token_gated(session_factory, clients):
     for path in ("/api/v1/apps", "/api/v1/clusters"):
         assert client.get(path).status_code == 401
         assert client.get(path, headers={"Authorization": "Bearer s3cr3t"}).status_code == 200
+
+
+# --- issue #108: a repo with no Dockerfile connects when its contract names an image
+
+
+IMAGE_CONTRACT = "app: web\nclass: web\nimage: ghcr.io/acme/web:1.2.0\n"
+
+
+def test_connect_accepts_a_repo_whose_contract_names_an_image(session_factory):
+    clients = service.ProvisionClients(
+        gcp=FakeGCPClient(),
+        github=FakeGitHubClient(dockerfile=False, contract=IMAGE_CONTRACT),
+        kubectl_for=KubectlFactory(),
+    )
+    client = TestClient(create_app(session_factory, clients=clients))
+    _register_three(session_factory)
+    with session_factory() as s:
+        dev_id = next(c.id for c in service.list_clusters(s) if c.name == "dev")
+    r = client.post(
+        "/connect",
+        data={"name": "published", "repo_select": "acme/web", "workload_class": "web",
+              "cluster_dev": dev_id, "namespace_dev": "x"},
+        follow_redirects=False,
+    )
+    assert r.status_code == 303
+    assert not r.headers["location"].startswith("/connect?error="), r.headers["location"]
+    with session_factory() as s:
+        assert service.app_by_repo(s, "acme/web") is not None
+
+
+def test_api_connect_accepts_an_image_contract_and_refuses_neither(session_factory):
+    _register_three(session_factory)
+    accepted = service.ProvisionClients(
+        gcp=FakeGCPClient(), github=FakeGitHubClient(dockerfile=False, contract=IMAGE_CONTRACT),
+        kubectl_for=KubectlFactory(),
+    )
+    resp = TestClient(create_app(session_factory, clients=accepted)).post("/api/v1/apps", json=_api_body())
+    assert resp.status_code == 201, resp.text
+    neither = service.ProvisionClients(
+        gcp=FakeGCPClient(), github=FakeGitHubClient(dockerfile=False, contract="app: web\nclass: web\n"),
+        kubectl_for=KubectlFactory(),
+    )
+    body = {**_api_body(), "name": "other", "repo_full_name": "acme/other"}
+    resp = TestClient(create_app(session_factory, clients=neither)).post("/api/v1/apps", json=body)
+    assert resp.status_code == 422
+    assert "Dockerfile" in resp.json()["error"] and "image:" in resp.json()["error"]

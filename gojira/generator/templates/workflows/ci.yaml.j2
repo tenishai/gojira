@@ -26,14 +26,19 @@ env:
 
 jobs:
   build-and-deploy-{{ env.name }}:
-    # A repo or org variable CI_RUNNER names a self-hosted runner label; unset, GitHub's.
-    runs-on: {{ "${{ vars.CI_RUNNER || 'ubuntu-latest' }}" }}
+{% if spec.public_repo %}
+    # A public repository: GitHub's hosted runners, whatever the install names.
+    runs-on: ubuntu-latest
+{% else %}
+    # The repository variable GOJIRA_CI_RUNNER names a self-hosted runner label; unset, GitHub's.
+    runs-on: {{ "${{ vars.GOJIRA_CI_RUNNER || 'ubuntu-latest' }}" }}
+{% endif %}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
 
 {{ d.require_vars(env, (env.platform_variables(spec.run_gsa(env)) | list) + spec.build_arg_refs()) }}
 
-{{ d.contract_check() }}
+{{ d.contract_check(pyyaml) }}
 
       - id: auth
         uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed  # v2.1.13
@@ -41,10 +46,30 @@ jobs:
           workload_identity_provider: {{ d.v(env, 'WIF_PROVIDER') }}
           service_account: {{ d.v(env, 'DEPLOY_SA') }}
 
-      - uses: google-github-actions/setup-gcloud@e427ad8a34f8676edf47cf7d7925499adf3eb74f  # v2.2.1
+{{ d.setup_gcloud() }}
+
+{{ d.runner_tools(kustomize) }}
 
       - name: Configure docker for Artifact Registry
         run: gcloud auth configure-docker "${IMAGE%%/*}" --quiet
+{% if spec.published_image %}
+
+      - uses: imjasonh/setup-crane@31b88efe9de28ae0ffa220711af4b60be9435f6e  # v0.4
+
+      - name: Copy the published image (no build)
+        # The contract names an image someone else built and published. It is
+        # copied, every platform of it, into this install's registry under this
+        # commit's tag, so the deploy below pins a digest this registry holds
+        # and rollback, promote and the drift sweep see exactly what a build
+        # would have left. The deploy identity must be able to read the
+        # source: a public registry needs nothing; a private Artifact Registry
+        # needs it granted roles/artifactregistry.reader there.
+        run: |
+          TAG="${GITHUB_SHA::12}"
+          SOURCE={{ spec.published_image | shell }}
+          case "$SOURCE" in *.pkg.dev/*|*gcr.io/*) gcloud auth configure-docker "${SOURCE%%/*}" --quiet ;; esac
+          crane copy "$SOURCE" "$IMAGE:$TAG"
+{% else %}
 
       - name: Build and push image
         # AR_TOKEN lets a Dockerfile resolve private Artifact Registry package
@@ -55,21 +80,57 @@ jobs:
           DOCKER_BUILDKIT: "1"
         run: |
           TAG="${GITHUB_SHA::12}"
+          # Skip the build only when the image cannot depend on the commit. A Dockerfile
+          # that reads nothing from the build context (no COPY, no ADD, no bind mount: a
+          # runtime pinned by digest, tenishai/kobo#434) builds the same bytes for every
+          # push, so a push that changes settings or other files must not spend minutes
+          # rebuilding them. The registry keeps each such build under a second tag,
+          # build-<sha of the Dockerfile blob>; when that tag exists the commit's tag is
+          # added to the same digest and the build is skipped. A Dockerfile that reads
+          # the context is a function of the commit and always builds, as before. The
+          # Redeploy button (workflow_dispatch) always builds too: a mutable base tag in
+          # FROM is refreshed only by a Dockerfile change or that button.
+          BUILD_KEY=""
+          if ! grep -qiE '^[[:space:]]*(COPY|ADD)[[:space:]]|--mount=type=bind' Dockerfile; then
+            BUILD_KEY="build-$(git rev-parse "HEAD:Dockerfile" | cut -c1-12)"
+          fi
+          EXISTING=""
+          if [ -n "$BUILD_KEY" ] && [ "${{ '{{' }} github.event_name {{ '}}' }}" != "workflow_dispatch" ]; then
+            # --filter on a tag is a prefix match (finding #47): take one exact row.
+            EXISTING=$(gcloud artifacts docker tags list "$IMAGE" --filter="tag:$BUILD_KEY" --format='value(tag,version)' 2>/dev/null \
+              | awk -v k="$BUILD_KEY" '{ n = split($1, t, "/"); if (t[n] == k) { print $2; exit } }' || true)
+          fi
+          if [ -n "$EXISTING" ]; then
+            echo "image for this Dockerfile already built ($BUILD_KEY -> $EXISTING); tagging it $TAG, no build"
+            gcloud artifacts docker tags add "$IMAGE@$EXISTING" "$IMAGE:$TAG" --quiet
+            exit 0
+          fi
           AR_TOKEN="$(gcloud auth print-access-token)"
           export AR_TOKEN
           docker build --platform linux/{{ spec.effective_arch }} --secret id=ar_token,env=AR_TOKEN{% for k, v in spec.build_args | dictsort %} \
 {% if v | variable_ref %}            --build-arg {{ k }}="${{ '{{' }} vars.{{ v | variable_ref }} {{ '}}' }}"{% else %}            --build-arg {{ (k ~ "=" ~ v) | shell }}{% endif %}{% endfor %} -t "$IMAGE:$TAG" .
           docker push "$IMAGE:$TAG"
+          if [ -n "$BUILD_KEY" ]; then
+            gcloud artifacts docker tags add "$IMAGE:$TAG" "$IMAGE:$BUILD_KEY" --quiet
+          fi
+{% endif %}
 
       - uses: google-github-actions/get-gke-credentials@64bc7249bbcf78056bb92f14d3cedc2da193946c  # v2.3.5
         with:
           cluster_name: {{ d.v(env, 'GKE_CLUSTER') }}
           location: {{ d.v(env, 'LOCATION') }}
           project_id: {{ d.v(env, 'PROJECT') }}
+{% if env.access == 'internal' %}
+          # The cluster is registered with internal access: this runner sits
+          # inside its network and reaches the private endpoint; the DNS
+          # endpoint stays closed to the internet.
+          use_internal_ip: true
+{% else %}
           # IAM-authenticated DNS endpoint: works for private control planes
           # (GitHub runners can't reach a private IP) and public ones alike.
           # The provisioner ensures DNS access is enabled on every registered
           # cluster (finding #14).
           use_dns_based_endpoint: true
+{% endif %}
 
-{{ d.deploy_step(env.name, env.namespace, spec.app, '${GITHUB_SHA::12}', is_cron, spec.ksa_name if spec.identity else '') }}
+{{ d.deploy_step(env.name, env.namespace, spec.app, '${GITHUB_SHA::12}', is_cron, spec.ksa_name if spec.identity else '', retired) }}

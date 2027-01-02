@@ -414,3 +414,80 @@ def test_nothing_stale_means_no_section(session, tmp_path):
         kubectl_for=KubectlFactory(), config=Config(), workdir=tmp_path,
     )
     assert "Not mine" not in gh.last_body
+
+
+# --- issue #172: a class change retires what Gojira wrote for the old class --
+
+
+def _provision_recording_body(session, app, workdir):
+    app.setup_pr_url = None
+    session.commit()
+    gh = BodyRecordingGitHub()
+    result = provision_app(
+        session, app,
+        gcp=FakeGCPClient(), github=gh,
+        kubectl_for=KubectlFactory(), config=Config(), workdir=workdir,
+    )
+    assert result.completed, result.error
+    return gh.last_body
+
+
+def test_a_class_change_away_from_web_retires_the_autoscaler_files(session, tmp_path):
+    """Generated under `web`, then the contract says `worker`: hpa.yaml and
+    pdb.yaml were Gojira's, so they leave the tree and the kustomization, the
+    PR says so, and the deploy step deletes the two objects. Before this they
+    were preserved as "app-authored" and the autoscaler kept a one-pod class
+    at two pods."""
+    app = _seed(session)
+    _provision_into(session, app, tmp_path)
+    base = tmp_path / "k8s" / "base"
+    assert (base / "hpa.yaml").exists() and (base / "pdb.yaml").exists()
+    # the author's own file beside them, no Gojira header: not Gojira's to touch
+    (base / "externalsecret.yaml").write_text(
+        "apiVersion: external-secrets.io/v1\nkind: ExternalSecret\nmetadata:\n  name: tokens\n"
+    )
+    kust = base / "kustomization.yaml"
+    kust.write_text(kust.read_text() + "  - externalsecret.yaml\n")
+    contract = tmp_path / "gojira.yaml"
+    contract.write_text(contract.read_text().replace("class: web", "class: worker"))
+
+    body = _provision_recording_body(session, app, tmp_path)
+
+    assert not (base / "hpa.yaml").exists()
+    assert not (base / "pdb.yaml").exists()
+    resources = yaml.safe_load(kust.read_text())["resources"]
+    assert "hpa.yaml" not in resources and "pdb.yaml" not in resources
+    assert "externalsecret.yaml" in resources            # the author's, preserved
+    assert (base / "externalsecret.yaml").exists()
+    assert "Retired by the move to `worker`" in body
+    assert "`k8s/base/hpa.yaml`" in body and "`k8s/base/pdb.yaml`" in body
+    assert "`k8s/base/service.yaml`" in body      # worker serves no traffic: Gojira's Service goes too
+    assert "stays in the cluster" in body         # ...and the PR says the Service object is not deleted
+    assert "`horizontalpodautoscaler/gojira-demo` and `poddisruptionbudget/gojira-demo`" in body
+    ci = (tmp_path / ".github" / "workflows" / "gojira-ci.yaml").read_text()
+    assert "delete horizontalpodautoscaler/gojira-demo poddisruptionbudget/gojira-demo --ignore-not-found" in ci
+
+
+def test_an_authors_file_named_like_a_generated_one_stays(session, tmp_path):
+    """A hand-written hpa.yaml carries no Gojira header: whatever its name, it
+    is the author's and is preserved like any other resource."""
+    app = _seed(session)
+    _provision_into(session, app, tmp_path)
+    contract = tmp_path / "gojira.yaml"
+    contract.write_text(contract.read_text().replace("class: web", "class: worker"))
+    base = tmp_path / "k8s" / "base"
+    own = "apiVersion: autoscaling/v2\nkind: HorizontalPodAutoscaler\nmetadata:\n  name: gojira-demo\n"
+    (base / "hpa.yaml").write_text(own)
+    (base / "pdb.yaml").unlink()
+
+    body = _provision_recording_body(session, app, tmp_path)
+
+    assert (base / "hpa.yaml").read_text() == own
+    assert "hpa.yaml" in yaml.safe_load((base / "kustomization.yaml").read_text())["resources"]
+    assert "`k8s/base/hpa.yaml`" not in body       # service.yaml is retired by the same move; hpa.yaml is not Gojira's
+
+
+def test_nothing_retired_means_no_section(session, tmp_path):
+    app = _seed(session)
+    body = _provision_recording_body(session, app, tmp_path)
+    assert "Retired by" not in body

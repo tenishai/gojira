@@ -1,0 +1,100 @@
+{# The app page's first screen (issue #182): which version runs, what is
+   newer, and where it runs, read from the cluster and the contract's
+   releases: repository after the page is up. Also sets the health badge
+   beside the app's name (out of band), since only the cluster knows it. #}
+{% set live = v.upgrade_in_flight %}
+{% set app = v.app %}
+{% if app.status == "active" %}<span id="health" hx-swap-oob="true"><span class="badge h-{{ health[1] }}">{{ health[0] }}</span></span>{% endif %}
+<div id="running"{% if live %} hx-get="/apps/{{ app.id }}/running?poll=1" hx-trigger="every 5s" hx-swap="outerHTML"{% endif %}>
+  {% if app.status == "active" or live %}
+  <h2>Version</h2>
+  {% endif %}
+  {% if live %}
+  <div class="card" style="border-left:4px solid #d97706">
+    {% if live.silent %}
+    <p class="err news">The upgrade to {{ live.to | version }}{% if live.actor %} (started by {{ live.actor }}){% endif %}
+      hasn't finished after {{ live.minutes }} minutes, so something may be stuck. The table below shows what's running now.</p>
+    {% else %}
+    <p><strong>Upgrading {{ app.name }} to {{ live.to | version }}</strong>
+      <span class="muted">(started by {{ live.actor or "someone" }}, {{ live.at | ago }}).</span>
+      This takes a minute or two; this page updates by itself.</p>
+    {% endif %}
+  </div>
+  {% elif v.upgrade_settled and v.upgrade_settled.type == "app.upgrade_failed" %}
+  <div class="err news" style="margin-bottom:10px">The upgrade to {{ v.upgrade_settled.to | version }} didn't finish: {{ v.upgrade_settled.error }}</div>
+  {% elif v.upgrade_settled and v.upgrade_settled.type == "app.upgrade_pr_opened" %}
+  <div class="card" style="border-left:4px solid #2563eb">
+    <p>The upgrade to {{ v.upgrade_settled.to | version }} is waiting in a pull request, because the repository doesn't
+      let Gojira push to it directly: <a href="{{ v.upgrade_settled.pr }}">{{ v.upgrade_settled.pr }}</a>.
+      Merge it to deploy; nothing changes until then.</p>
+  </div>
+  {% endif %}
+
+  {% if app.status == "active" and not live %}
+  <div class="card">
+    {% if r.error and not r.releases %}
+    <p class="err">{{ r.error }}</p>
+    {% elif not r.contract_image %}
+    <p>{{ app.name }} is built from <span class="mono">{{ app.repo_full_name }}</span>: every push to its default
+      branch deploys a new version. To go back to an earlier one, see History below.</p>
+    {% elif r.error %}
+    <p class="err">{{ r.error }}</p>
+    {% elif not r.releases %}
+    <p><strong>{{ app.name }} {{ r.contract_image | version }}.</strong> Gojira doesn't know where new versions of
+      {{ app.name }} are published, so it can't list them. To get a list here, add a
+      <span class="mono">releases:</span> line to its settings naming the image's repository (for example
+      <span class="mono">releases: ghcr.io/acme/app</span>). Until then you can paste an image to upgrade to:</p>
+    <form method="post" action="/apps/{{ app.id }}/image">
+      <input type="text" name="image" placeholder="e.g. ghcr.io/acme/app:v1.2.0" class="mono">
+      {% set label = "Upgrade" %}{% include "_upgrade_buttons.html" %}
+    </form>
+    {% elif not r.newer %}
+    <p><strong>{{ app.name }} {{ r.running_version or r.latest }}.</strong> You're on the newest version.</p>
+    {% else %}
+    {% set newest = r.newer[0] %}
+    <form method="post" action="/apps/{{ app.id }}/image">
+      <p style="margin-top:0">
+        {% if r.running_version %}<strong>{{ app.name }} {{ r.running_version }}.</strong>
+        {% else %}<strong>Gojira can't tell which version {{ app.name }} is on.</strong>{% endif %}
+        {% if r.newer | length == 1 %}A newer version is out: <strong>{{ newest.tag }}</strong>{% if newest.notes_url %}
+          (<a href="{{ newest.notes_url }}">what's new</a>){% endif %}.
+        {% else %}{{ r.newer | length }} newer versions are out; the newest is <strong>{{ newest.tag }}</strong>{% if newest.notes_url %}
+          (<a href="{{ newest.notes_url }}">what's new</a>){% endif %}.{% endif %}</p>
+      {% if r.newer | length == 1 %}
+      <input type="hidden" name="image" value="{{ newest.image }}">
+      {% else %}
+      <label class="muted" style="font-size:13px">Upgrade to</label>
+      <select name="image" style="max-width:240px;display:block">
+        {% for rel in r.newer %}<option value="{{ rel.image }}">{{ rel.tag }}</option>{% endfor %}
+      </select>
+      {% endif %}
+      <p class="muted">Upgrading restarts {{ app.name }} on the new version, which takes a minute or two. Its
+        settings stay as they are.{% if r.running_version %} If something's wrong afterwards, History below
+        will offer to go back to {{ r.running_version }}.{% endif %}</p>
+      {% set label = "Upgrade to " ~ newest.tag if r.newer | length == 1 else "Upgrade" %}
+      {% include "_upgrade_buttons.html" %}
+    </form>
+    {% endif %}
+  </div>
+  {% endif %}
+
+  <h2>Where it runs</h2>
+  <table>
+    <thead><tr><th>Environment</th><th>Cluster</th><th>Version</th><th>Ready</th><th>Since</th></tr></thead>
+    <tbody>
+      {% for e in v.environments %}{% set run = r.running[loop.index0] %}
+      <tr>
+        <td>{{ e.name }}</td>
+        <td>{{ e.cluster.name }}<small>namespace {{ e.namespace }}</small></td>
+        {% if run.error %}
+        <td colspan="3" class="{{ 'err' if run.found else 'muted' }}">{{ run.error }}</td>
+        {% else %}
+        <td title="{{ run.image }}">{{ run.image | version }}</td>
+        <td>{% if run.desired %}{{ run.ready }} of {{ run.desired }}{% else %}<span class="muted">—</span>{% endif %}</td>
+        <td>{% if run.ago %}{{ run.ago }} ago{% if run.actor %}<small>upgraded by {{ run.actor }}</small>{% endif %}{% else %}<span class="muted">—</span>{% endif %}</td>
+        {% endif %}
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>

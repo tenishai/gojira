@@ -1,0 +1,34 @@
+# Gojira upgrades itself from the Clusters page (issue #178): it patches its own
+# Deployment's image and the GOJIRA_VERSION line in the gojira-install ConfigMap,
+# as its own ServiceAccount, through the API of the cluster it runs in. This
+# Role admits those two objects and nothing else: get to read them, patch to
+# change them. Everything else Gojira does on clusters goes through the
+# project roles its Google identity holds, not through this.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: gojira-self-upgrade
+  namespace: gojira
+rules:
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    resourceNames: ["gojira"]
+    verbs: ["get", "patch"]
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    resourceNames: ["gojira-install"]
+    verbs: ["get", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: gojira-self-upgrade
+  namespace: gojira
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: gojira-self-upgrade
+subjects:
+  - kind: ServiceAccount
+    name: gojira
+    namespace: gojira

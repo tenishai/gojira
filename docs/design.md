@@ -3,7 +3,7 @@
 **Status:** Approved — phase 1 in development
 **Date:** 2026-06-12
 **Authors:** Shaz + Ember (SRE AI)
-**License:** AGPL-3.0-or-later
+**License:** MIT (relicensed from AGPL-3.0-or-later on 2026-11-23)
 
 > **Design record.** Written in June 2026 to decide what to build, and kept as the
 > record of why. Parts may no longer match the code; the [README](../README.md)
@@ -124,11 +124,15 @@ keeps the author's file byte-for-byte, comments included (finding #84).
 ```yaml
 app: clips-api
 class: web
+# image: ghcr.io/example/clips-api:1.4.0   # deploy this published image; nothing is built (see below)
+# releases: ghcr.io/example/clips-api      # where its new versions are published; the app page offers them
 cluster: my-dev-cluster          # a Gojira-registered cluster; omit for the install's default per environment
 namespace: clips
 environments: [dev, qa, prod]
 port: 9000                       # optional; the class default is 8080
 health: /alive                   # optional; the class's http probe path otherwise
+health_timeout_seconds: 3        # optional; seconds a probe waits (1-60); the class's deadline otherwise
+stop_pause_seconds: 15           # optional; seconds the pod keeps answering before its stop signal (0-300); web and heavy pause 10, others none
 overrides:                       # optional; justification required
   requests: { cpu: "1", memory: "1Gi" }
   hpa: { min: 30, max: 500, cpu: 60, memory: 70 }   # any subset; classes with an HPA only
@@ -139,6 +143,7 @@ identity:                                   # the pod's GCP identity, made and g
   gcp_roles: [roles/aiplatform.user]        # each on the install's allowlist (GOJIRA_GRANTABLE_ROLES)
   # gsa: kobo-room@my-project.iam.gserviceaccount.com   # adopt a hand-made account instead
 cluster_roles: [kobo-room]                  # ClusterRoles the operator applied and allows; Gojira binds the pod to them
+namespace_labels: { sero.dev/caller: "true" }   # labels the app's namespace carries on every cluster; Gojira applies them
 secrets_from: [clips-api-secrets]           # envFrom Secrets
 config_from: [clips-api-env]                # envFrom ConfigMaps
 env: { LOG_LEVEL: info }                    # plain, non-secret, in git
@@ -147,6 +152,9 @@ config_mounts:                              # ConfigMaps read as files
   - { name: clips-config, path: /app/config.yaml, key: config.yaml }   # one entry, as that file
 secret_mounts:                              # Secrets read as files
   - { name: clips-github, path: /secrets/github }                      # the whole object, as a dir
+  - { name: clips-vendor, path: /etc/vendor, optional: true }          # an empty dir until a console writes it
+token_mounts:                               # the pod's own identity token, one per audience, read as a file
+  - { audience: clips-search, path: /var/run/secrets/clips-search }    # who the token is for; the file is `token` in path
 build_args:                                 # to docker build; in git, so never a secret
   EXTRA_INDEX_URL: ${GOJIRA_PYTHON_INDEX}   #   `${NAME}`: a variable the install sets, not a literal
   BASE_IMAGE: python:3.12-slim              #   anything else is the literal it looks like
@@ -155,9 +163,10 @@ node_selector:                              # added to the pod verbatim: how THI
   cloud.google.com/compute-class: Scale-Out #   provides arm64 (Autopilot), a pool, …
 ```
 
-Generated workflows run on `${{ vars.CI_RUNNER || 'ubuntu-latest' }}`: a
-repo or org variable names a self-hosted runner label; unset, GitHub's
-runners. An install whose runners are arm64 machines builds arm64 images and
+Generated workflows run on `${{ vars.GOJIRA_CI_RUNNER || 'ubuntu-latest' }}`:
+a repository variable Gojira sets and removes names a self-hosted runner
+label; unset, GitHub's runners. A public repo's workflows name
+`ubuntu-latest` outright and read no variable (issue #155). An install whose runners are arm64 machines builds arm64 images and
 says `arch: arm64` in its contracts; the platform never assumes the
 runner's and the cluster's architectures agree.
 
@@ -166,7 +175,8 @@ constants until 2026-09-28; an app on another port or path had to change
 itself to be hosted, which contradicts the goal (deploy, measure, rightsize
 any app without the team writing pipeline YAML). Adopt mode infers both from
 the deployment the app already runs, and the same for every need above that
-a deployment can show: env, envFrom, PVC, ConfigMap and Secret mounts.
+a deployment can show: env, envFrom, PVC, ConfigMap and Secret mounts, and
+a mount of the pod's own token.
 
 The needs vocabulary grows only when an app arrives that cannot say what it
 needs. `config_mounts`, `secret_mounts` and `build_args` came from the tenish
@@ -183,11 +193,56 @@ the contract says *that* the build needs an index and the install says
 `GOJIRA_<ENV>_*` facts, and a reference this install does not set fails the
 provision by name rather than the build.
 
+`token_mounts` is for an app that signs in to another service with its pod's
+own identity. Each entry asks for the pod's service-account token made out to
+one audience, mounted read-only as the file `token` in `path`. The token lives
+an hour and the kubelet replaces it, so the app reads the file on each use.
+The key grants nothing: the other service decides what that identity may do.
+
+`image:` (issue #108, 2026-10-15) is the one key that removes a step rather
+than adding one: the contract names a published image (a full reference, by
+tag or digest), and the generated CI copies it into the install's registry
+under the commit's tag with `crane copy` instead of building. Everything
+after that is unchanged: the digest pin, the apply, rollback, promote (a
+build-from-scratch environment copies the contract's image; the final one
+still copies from its predecessor). A repo with `image:` needs no Dockerfile,
+and connect accepts it on that basis; `image:` next to `build_args:` is
+refused, since there is no build for the arguments. It exists for the person
+deploying software they did not write, in an org whose GitHub App cannot see
+the upstream repo: a deploy repo of `gojira.yaml` plus the `k8s/base` the
+upstream keeps. An upgrade is one call (issue #178, 2026-12-07):
+`POST /api/v1/apps/{id}/image` copies the new digest into the install's
+registry, writes the pin into the repo as Gojira (direct to the default
+branch, `[skip ci]`; a pull request only where the repo's rules refuse),
+applies the rendered overlay with the digest pinned, waits for the roll and
+records who asked, so the repo stays the git record and nothing runs in
+anyone's GitHub Actions. The same call with the previous reference is the
+rollback, and only a new tag or digest of the contract's own image is
+accepted: images are built on release and an install copies. The deploy
+identity must be able to read the source registry; a private Artifact
+Registry needs it granted `roles/artifactregistry.reader` there, which the
+platform does not do across projects.
+
+`releases:` (issue #182, 2026-12-08) is where that image's new versions are
+published, a repository in any registry Gojira can read. The app page reads
+what each environment runs from the cluster, lists the releases above it
+(plain version tags only, newest first; the running version is the
+contract's tag, or the release whose digest the contract pins) and offers
+them as a picker, so an upgrade is a press and not a reference typed from a
+registry page. A press copies the release from `releases:` into the
+repository `image:` names, checks the digest it got, and continues as above.
+It is a contract key because it decides what the page will offer: changing
+where releases come from is a reviewed change, and the same-repository rule
+still holds for what the press deploys. An app with `data_mount:` is asked
+whether a backup was taken before it rolls; the answer rides in the receipt.
+The installer that used to mirror and pin from a laptop now writes
+`releases:` once and makes the same call.
+
 Nothing of the *install* is written into the repo. The generated workflows
 read the registry, the deploy identity and the cluster coordinates of every
 environment from repository Actions variables Gojira sets at provision
 (`GOJIRA_<ENV>_AR_REPO`, `_WIF_PROVIDER`, `_DEPLOY_SA`, `_PROJECT`,
-`_LOCATION`, `_GKE_CLUSTER`, plus `CI_RUNNER`), and the overlay names the
+`_LOCATION`, `_GKE_CLUSTER`, plus `GOJIRA_CI_RUNNER`), and the overlay names the
 image `gojira-app` for CI to resolve. A repo is therefore identical under any
 Gojira; a second install that connects it sets its own values instead of
 rewriting files (issue #87, 2026-10-06). The first workflow step refuses to
@@ -225,10 +280,10 @@ the runner built arm64 and the pod landed on amd64).
 
 | Class | Requests | Limits | HPA | Probes |
 |---|---|---|---|---|
-| `web` | 250m / 256Mi | 500m / 512Mi | 70% CPU, 2–10 | readiness + liveness HTTP `/health` |
+| `web` | 250m / 256Mi | 500m / 512Mi | 70% CPU, 2–10 | readiness + liveness HTTP `/health`, 10 s stop pause |
 | `worker` | 500m / 512Mi | 1 / 1Gi | — | liveness TCP/exec |
 | `cron` | 250m / 256Mi | 1 / 1Gi | — | — |
-| `heavy` | 1 / 1Gi | 2 / 2Gi | 70% CPU, 2–6 | readiness + liveness |
+| `heavy` | 1 / 1Gi | 2 / 2Gi | 70% CPU, 2–6 | readiness + liveness, 10 s stop pause |
 | `gpu` | 1 / 4Gi + 1 GPU | 2 / 8Gi + 1 GPU | — | liveness |
 
 Principles:
@@ -259,7 +314,7 @@ Principles:
 │               kustomize)                                               │
 │                   │                                                    │
 │                   ▼                                                    │
-│             SQLAlchemy ── SQLite (default) / Postgres (DATABASE_URL)   │
+│             SQLAlchemy ── SQLite (default) / Postgres (database.url)    │
 └────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -302,7 +357,7 @@ Phase 1 step sequence:
 4. `grant_iam_roles`
 5. `ensure_ar_repo`
 6. `ensure_namespace`
-7. `generate_artifacts` (render templates into a working tree; overlays and `gojira-*` workflows Gojira wrote for environments the app no longer has are removed, anything else found there is kept and listed in the setup PR — finding #96; then every overlay is built with kustomize: a render that cannot build fails here with the reason, and never reaches a PR)
+7. `generate_artifacts` (render templates into a working tree; overlays and `gojira-*` workflows Gojira wrote for environments the app no longer has are removed, anything else found there is kept and listed in the setup PR — finding #96; a file under `k8s/base` that carries Gojira's header and that this render does not produce was Gojira's own under an earlier class, so it is removed and listed too, and the deploy step deletes the autoscaler and budget objects a class without them would otherwise keep — issue #172; then every overlay is built with kustomize: a render that cannot build fails here with the reason, and never reaches a PR)
 8. `open_setup_pr` (branch + commit + PR via GitHub App)
 
 ### Configuration
@@ -363,7 +418,7 @@ default implementation. Phase 4 works as a per-service thermostat without it.
 - CI on the repo itself: pytest + ruff + a golden-file test suite for the
   generator (template output is the product — snapshot-test it).
 - `Makefile` with `build` / `run` / `test` targets; Dockerfile. Postgres is a
-  `DATABASE_URL` away (`pip install -e ".[postgres]"`); no compose file.
+  `database.url` away (`pip install -e ".[postgres]"`); no compose file.
 
 ## Out of scope (explicitly)
 
@@ -386,7 +441,8 @@ default implementation. Phase 4 works as a per-service thermostat without it.
    Onboarding validates it exists and fails with a clear message if not.
    Buildpacks are a possible later fallback, not phase 1.
 4. **Cluster registration validates connectivity** — registration runs a
-   probe (`get-credentials` over the DNS endpoint, enabling it first if off) before accepting the
+   probe (`get-credentials` over the DNS endpoint, enabling it first if off; or over the private
+   endpoint for a cluster registered with access `internal`, which keeps the DNS endpoint closed) before accepting the
    cluster. A cluster Gojira can't reach is a registration error, not a
    deploy-time surprise.
-5. **License** — AGPL-3.0-or-later (relicensed from the Apache-2.0 draft in PR #7).
+5. **License** — MIT since 2026-11-23 (#148); before that AGPL-3.0-or-later, relicensed from the Apache-2.0 draft in PR #7.

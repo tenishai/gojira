@@ -42,6 +42,9 @@ def _keys_bootstrap_creates(secret: str) -> set[str]:
     while lines[i].rstrip().endswith("\\"):  # follow the line continuations
         i += 1
         block.append(lines[i])
+    # The App's key rides an array set just above (an install without a
+    # GitHub App leaves it out); it is still a key bootstrap creates.
+    block += [line for line in lines[: starts[0]] if "KEY_ARG=(" in line]
     return set(re.findall(r"--from-(?:literal|file)=(\w+)=", "\n".join(block)))
 
 
@@ -80,6 +83,15 @@ def _pod_env_names() -> set[str]:
     return {e["name"] for e in container.get("env", [])}
 
 
+def _optional_secret_env_names() -> set[str]:
+    (dep,) = [d for d in _manifest_docs(DEPLOYMENT) if d["kind"] == "Deployment"]
+    (container,) = dep["spec"]["template"]["spec"]["containers"]
+    return {
+        e["name"] for e in container.get("env", [])
+        if e.get("valueFrom", {}).get("secretKeyRef", {}).get("optional")
+    }
+
+
 def _install_configmap_keys() -> set[str]:
     lines = BOOTSTRAP.splitlines()
     (start,) = [i for i, line in enumerate(lines) if "create configmap gojira-install " in line]
@@ -93,18 +105,24 @@ def _install_configmap_keys() -> set[str]:
 def test_configmap_env_refs_are_all_provided():
     """A ${VAR} without a default must be in the pod's env: (fail-closed
     knobs). A ${VAR:-default} must be a key bootstrap puts in the
-    gojira-install ConfigMap, or nothing in gojira.env can ever reach it."""
+    gojira-install ConfigMap, or nothing in gojira.env can ever reach it; the
+    one exception is a value that is a secret (the database URL), which comes
+    from an optional Secret on the pod instead."""
     config_yaml = yaml.safe_load(CONFIGMAP.read_text())["data"]["config.yaml"]
     refs = [(m.group(1), m.group(2)) for m in ENV_REF.finditer(config_yaml)]
     required = {var for var, default in refs if default is None and var.startswith("GOJIRA_")}
     optional = {var for var, default in refs if default is not None}
     assert required <= _pod_env_names(), required - _pod_env_names()
-    assert optional == _install_configmap_keys(), optional ^ _install_configmap_keys()
+    from_secret = _optional_secret_env_names()
+    assert from_secret == {"GOJIRA_DATABASE_URL"}
+    provided = _install_configmap_keys() | from_secret
+    assert optional == provided, optional ^ provided
 
 
 def test_example_values_cover_every_install_knob():
     example = (ROOT / "gojira.env.example").read_text()
-    derived = {"GOJIRA_AUTH_ENABLED"}  # bootstrap computes it from hostname + allowlist
+    # bootstrap computes these: auth from hostname + allowlist, version from the checkout
+    derived = {"GOJIRA_AUTH_ENABLED", "GOJIRA_VERSION"}
     for key in _install_configmap_keys() - derived:
         assert re.search(rf"^{key}=", example, re.M), f"{key} missing from gojira.env.example"
 
@@ -114,7 +132,7 @@ def test_committed_configmap_loads_like_the_pod(monkeypatch, tmp_path):
 
     for var in ("GOJIRA_API_TOKEN", "GOJIRA_GITHUB_APP_ID", "GOJIRA_WEBHOOK_SECRET"):
         monkeypatch.setenv(var, "x")
-    for var in _install_configmap_keys():
+    for var in _install_configmap_keys() | _optional_secret_env_names():
         monkeypatch.delenv(var, raising=False)
     path = tmp_path / "config.yaml"
     path.write_text(yaml.safe_load(CONFIGMAP.read_text())["data"]["config.yaml"])
@@ -122,19 +140,23 @@ def test_committed_configmap_loads_like_the_pod(monkeypatch, tmp_path):
     assert cfg.auth.enabled is False and cfg.defaults.namespace_labels == {}
     assert cfg.sizing.agent_image == "" and cfg.drift.enabled is True
     assert cfg.observe.job_image == "" and cfg.observe.clusters == {}  # born-observed off
+    assert cfg.database.url == "sqlite:////data/gojira.db"  # no gojira-database Secret
 
     monkeypatch.setenv("GOJIRA_AUTH_ENABLED", "true")
     monkeypatch.setenv("GOJIRA_ALLOWED_DOMAIN", "example.com")
     monkeypatch.setenv("GOJIRA_NAMESPACE_LABELS", "{example.com/team: sre}")
     monkeypatch.setenv("GOJIRA_SIZING_AGENT_IMAGE", "img:dev")
-    monkeypatch.setenv("GOJIRA_OBSERVE_JOB_IMAGE", "argus@sha256:" + "a" * 64)
-    monkeypatch.setenv("GOJIRA_OBSERVE_CLUSTERS", "dev,qa")
+    monkeypatch.setenv("GOJIRA_OBSERVE_JOB_IMAGE", "noto@sha256:" + "a" * 64)
+    monkeypatch.setenv("GOJIRA_OBSERVE_CLUSTERS", "dev=argus/argus-observe,qa")
+    monkeypatch.setenv("GOJIRA_DATABASE_URL", "postgresql://gojira@db.example.com/gojira")
     cfg = load_config(path)
+    assert cfg.database.url == "postgresql://gojira@db.example.com/gojira"
     assert cfg.auth.enabled is True and cfg.auth.allowed_domain == "example.com"
     assert cfg.defaults.namespace_labels == {"example.com/team": "sre"}
     assert cfg.sizing.agent_image == "img:dev"
-    assert cfg.observe.job_image.startswith("argus@sha256:")
+    assert cfg.observe.job_image.startswith("noto@sha256:")
     assert set(cfg.observe.clusters) == {"dev", "qa"}
+    assert (cfg.observe.clusters["dev"].namespace, cfg.observe.clusters["qa"].namespace) == ("argus", "noto")
 
 
 # --- first install into a project that has never seen Gojira -------------------
@@ -152,6 +174,10 @@ def test_bootstrap_registers_the_cluster_under_its_real_name():
 
 
 FAKE_GCLOUD = """#!/usr/bin/env bash
+case "$1 $2 $3 $4" in
+  "artifacts docker tags add") echo "tags add $5 $6" >> "$TAGS"; exit 0 ;;
+  "artifacts docker tags list") printf 'abc123def456-other sha256:f00d\\nabc123def456 sha256:c0ffee\\n'; exit 0 ;;
+esac
 n=$(( $(cat "$STATE" 2>/dev/null || echo 0) + 1 )); echo $n > "$STATE"
 case "$MODE" in
   lag) [ $n -lt 2 ] && { echo "ERROR: (gcloud.builds.submit) PERMISSION_DENIED: The caller does not have permission." >&2; exit 1; }
@@ -162,15 +188,23 @@ esac
 """
 
 
-def _run_build_step(tmp_path, mode: str) -> tuple[int, int]:
-    """Run bootstrap's Cloud Build block against a fake gcloud; (exit, calls)."""
+IMAGE_SH = (ROOT / "scripts" / "image.sh").read_text()
+
+
+def _run_build_step(tmp_path, mode: str, through: str | None = None) -> tuple[int, int]:
+    """Run the Cloud Build function (scripts/image.sh, called by bootstrap's
+    step 2) against a fake gcloud; (exit, calls). With `through`, bootstrap's
+    lines after the build up to and including that line run too: the tag
+    alias and the digest pin."""
     import os
     import subprocess
 
-    lines = BOOTSTRAP.splitlines()
-    start = next(i for i, line in enumerate(lines) if line.startswith("BUILD_LOG="))
-    end = next(i for i in range(start, len(lines)) if lines[i] == 'rm -f "$BUILD_LOG"')
-    block = "\n".join(lines[start : end + 1]).replace("sleep 45", "sleep 0")
+    script = IMAGE_SH.replace("sleep 45", "sleep 0") + "\ncloud_build_image\n"
+    if through is not None:
+        lines = BOOTSTRAP.splitlines()
+        start = next(i for i, line in enumerate(lines) if line.startswith("gcloud artifacts docker tags add"))
+        end = next(i for i in range(start, len(lines)) if lines[i] == through)
+        script += "\n".join(lines[start : end + 1])
     bindir = tmp_path / "bin"
     bindir.mkdir(parents=True)
     (bindir / "gcloud").write_text(FAKE_GCLOUD)
@@ -178,11 +212,13 @@ def _run_build_step(tmp_path, mode: str) -> tuple[int, int]:
     state = tmp_path / "calls"
     env = {
         "PATH": f"{bindir}:{os.environ['PATH']}", "MODE": mode, "STATE": str(state),
-        "AR_PATH": "r", "PROJECT": "p", "REPO_ROOT": ".",
+        "TAGS": str(tmp_path / "tags"),
+        "AR_PATH": "r", "PROJECT": "p", "REPO_ROOT": ".", "IMAGE_TAG": "abc123def456",
     }
     done = subprocess.run(
-        ["bash", "-euo", "pipefail", "-c", block], env=env, capture_output=True, text=True
+        ["bash", "-euo", "pipefail", "-c", script], env=env, capture_output=True, text=True
     )
+    _run_build_step.last = done  # type: ignore[attr-defined]
     return done.returncode, int(state.read_text())
 
 
@@ -200,3 +236,115 @@ def test_cloud_build_does_not_retry_a_broken_build(tmp_path):
 
 def test_cloud_build_gives_up_on_a_real_permission_problem(tmp_path):
     assert _run_build_step(tmp_path / "denied", "denied") == (1, 3)
+
+
+def test_the_build_is_tagged_with_the_commit_and_the_pod_pinned_to_its_digest(tmp_path):
+    """Gojira held its apps to tag@digest (#37) while its own pod ran a
+    mutable ":dev" — prod did for two months, found 2026-11-13 when a reader
+    asked why. The build is tagged with the commit, ":dev" becomes a floating
+    alias of it, and the digest the registry reports for exactly that tag (the
+    tag: filter is a prefix match, #47) is what the manifest pins."""
+    code, calls = _run_build_step(tmp_path / "pin", "lag", through='echo "${IMAGE_WORD} ${IMAGE_REF}"')
+    assert (code, calls) == (0, 2)
+    out = _run_build_step.last.stdout  # type: ignore[attr-defined]
+    assert "built r/gojira:abc123def456@sha256:c0ffee" in out, out
+    assert (tmp_path / "pin" / "tags").read_text() == "tags add r/gojira:abc123def456 r/gojira:dev\n"
+    assert '--tag "${AR_PATH}/gojira:${IMAGE_TAG}"' in IMAGE_SH
+    # the tag is the nearest release (git describe), fetched first so an old clone sees it
+    assert "git -C \"$root\" describe --tags --always" in IMAGE_SH
+    assert 'fetch --quiet --tags origin' in IMAGE_SH
+    assert '--from-literal=GOJIRA_VERSION="$IMAGE_TAG"' in BOOTSTRAP
+
+
+def test_every_placeholder_in_deploy_is_filled_by_bootstrap():
+    """deploy/ is applied from a temp copy with its REPLACE_ placeholders
+    substituted; one left behind is a pod that cannot pull or a service
+    account that does not exist."""
+    placeholders = set()
+    for path in (ROOT / "deploy").glob("*.yaml"):
+        placeholders |= set(re.findall(r"REPLACE_[A-Z_]+", path.read_text()))
+    assert placeholders >= {"REPLACE_AR_PATH", "REPLACE_IMAGE_TAG", "REPLACE_GSA_EMAIL"}
+    filled = set(re.findall(r's#(REPLACE_[A-Z_]+)#', BOOTSTRAP))
+    assert placeholders <= filled, placeholders - filled
+
+
+# --- the Role Gojira upgrades itself through names exactly what the code patches ---
+
+
+def test_the_self_upgrade_role_admits_only_the_two_objects_the_code_patches():
+    """deploy/rbac.yaml and gojira/selfupgrade.py agree on the Deployment and
+    the ConfigMap, and the Role grants get and patch on them and nothing else
+    (issue #178)."""
+    from gojira import selfupgrade
+
+    docs = _manifest_docs(ROOT / "deploy" / "rbac.yaml")
+    (role,) = [d for d in docs if d["kind"] == "Role"]
+    (binding,) = [d for d in docs if d["kind"] == "RoleBinding"]
+    granted = {(r["apiGroups"][0], r["resources"][0], tuple(r["resourceNames"]), tuple(sorted(r["verbs"])))
+               for r in role["rules"]}
+    assert granted == {
+        ("apps", "deployments", (selfupgrade.DEPLOYMENT,), ("get", "patch")),
+        ("", "configmaps", (selfupgrade.CONFIGMAP,), ("get", "patch")),
+    }
+    assert binding["roleRef"]["name"] == role["metadata"]["name"]
+    (sa,) = [d for d in _manifest_docs(ROOT / "deploy" / "serviceaccount.yaml") if d["kind"] == "ServiceAccount"]
+    assert binding["subjects"] == [{"kind": "ServiceAccount", "name": sa["metadata"]["name"], "namespace": "gojira"}]
+    kustomization = yaml.safe_load((ROOT / "deploy" / "kustomization.yaml").read_text())
+    assert "rbac.yaml" in kustomization["resources"]
+    (deployment,) = [d for d in _manifest_docs(ROOT / "deploy" / "deployment.yaml") if d["kind"] == "Deployment"]
+    assert deployment["metadata"]["name"] == selfupgrade.DEPLOYMENT
+    (container,) = deployment["spec"]["template"]["spec"]["containers"]
+    assert container["name"] == selfupgrade.CONTAINER
+    assert any(e.get("configMapRef", {}).get("name") == selfupgrade.CONFIGMAP for e in container["envFrom"])
+    assert f"{selfupgrade.VERSION_KEY}=" in BOOTSTRAP, "bootstrap writes the version line the upgrade patches"
+
+
+FAKE_CRANE_COPY = r"""#!/usr/bin/env bash
+n=$(( $(cat "$STATE" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$STATE"
+case "$MODE" in
+  drop) [ $n -lt 2 ] && { echo 'Error: Patch "https://us-east4-docker.pkg.dev/...": stream error: stream ID 21; PROTOCOL_ERROR; received from peer' >&2; exit 1; }
+        echo copied ;;
+  down) echo "Error: GET https://ghcr.io/v2/: 503" >&2; exit 1 ;;
+esac
+"""
+
+
+def _run_copy(tmp_path, mode: str) -> tuple[int, int]:
+    """Run bootstrap's copy function (scripts/image.sh) against a fake crane."""
+    import os
+    import subprocess
+
+    script = IMAGE_SH.replace("sleep 10", "sleep 0") + '\ncopy_release_image "ghcr.io/a/gojira:v1@sha256:aa" "r/gojira:v1"\n'
+    bindir = tmp_path / "bin"
+    bindir.mkdir(parents=True)
+    (bindir / "crane").write_text(FAKE_CRANE_COPY)
+    (bindir / "crane").chmod(0o755)
+    state = tmp_path / "calls"
+    env = {"PATH": f"{bindir}:{os.environ['PATH']}", "MODE": mode, "STATE": str(state)}
+    done = subprocess.run(["bash", "-euo", "pipefail", "-c", script], env=env, capture_output=True, text=True)
+    return done.returncode, int(state.read_text())
+
+
+def test_a_dropped_upload_stream_does_not_fail_the_install(tmp_path):
+    """The first v1.8.0 install on dev died when Artifact Registry dropped an
+    HTTP/2 upload stream mid-copy; nothing was applied and a rerun finished.
+    The copy is idempotent, so the install tries it again itself."""
+    assert _run_copy(tmp_path / "drop", "drop") == (0, 2)
+    assert "copy_release_image" in BOOTSTRAP and "\n  crane copy " not in BOOTSTRAP
+
+
+def test_a_copy_that_keeps_failing_stops_after_three_attempts(tmp_path):
+    assert _run_copy(tmp_path / "down", "down") == (1, 3)
+
+
+
+def test_an_install_without_a_github_app_starts():
+    """No GitHub org (the try-it-out path): bootstrap takes the App's id and
+    key together or not at all, never wipes a key an install already has,
+    and the pod mounts the Secret's key only when it is there."""
+    assert 'APP_ID="${GOJIRA_GITHUB_APP_ID:-}"' in BOOTSTRAP and 'PEM="${GOJIRA_GITHUB_APP_PEM:-}"' in BOOTSTRAP
+    assert "together, or neither" in BOOTSTRAP
+    assert '[ -z "$PEM" ] && [ -n "$(existing_key private_key)" ]' in BOOTSTRAP
+    deployment = next(d for d in _manifest_docs(ROOT / "deploy" / "deployment.yaml") if d["kind"] == "Deployment")
+    volume = next(v for v in deployment["spec"]["template"]["spec"]["volumes"] if v["name"] == "github-app")
+    assert volume["secret"]["optional"] is True

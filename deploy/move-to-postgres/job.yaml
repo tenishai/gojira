@@ -1,0 +1,57 @@
+# One-off: copy Gojira's SQLite file into the Postgres database named by the
+# gojira-database Secret. Run it with Gojira scaled to zero (the /data volume
+# attaches to one pod at a time, and nothing may write during the copy), on the
+# image the Deployment runs. docs/install.md, "Running on Postgres", has the
+# steps; this file is not part of deploy/kustomization.yaml on purpose.
+#
+# The copy reads the file and never changes it. The target is written in one
+# transaction and kept only if it reads back the same, row for row.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: gojira-move-to-postgres
+  namespace: gojira
+spec:
+  backoffLimit: 0
+  ttlSecondsAfterFinished: 86400
+  template:
+    metadata:
+      labels:
+        # Not app.kubernetes.io/name: gojira: the Service selects on that.
+        app.kubernetes.io/name: gojira-move-to-postgres
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        runAsNonRoot: true
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: copy
+          image: gojira  # replaced with the Deployment's image, see the doc
+          imagePullPolicy: IfNotPresent
+          command: ["python", "-m", "gojira.copy_db"]
+          # Add "--drop-orphans" here only after --check named them and you
+          # decided they can stay behind.
+          args: []
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: { drop: [ALL] }
+            readOnlyRootFilesystem: true
+          env:
+            - name: GOJIRA_COPY_FROM
+              value: sqlite:////data/gojira.db
+            - name: GOJIRA_COPY_TO
+              valueFrom:
+                secretKeyRef: { name: gojira-database, key: url }
+          resources:
+            requests: { cpu: 100m, memory: 256Mi }
+            limits: { cpu: "1", memory: 1Gi }
+          volumeMounts:
+            - { name: data, mountPath: /data }
+      volumes:
+        - name: data
+          persistentVolumeClaim: { claimName: gojira-data }

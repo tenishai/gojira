@@ -1,19 +1,23 @@
 """GitHub + git operations behind an interface.
 
-Steps depend on the GitHubClient ABC. Two backends implement it:
+Steps depend on the GitHubClient ABC. Three backends implement it:
 
 - GhCLI: shells out to `git` and `gh` using the operator's `gh auth` session.
   The honest single-tenant story — runs anywhere the operator is logged in.
 - GitHubAppClient: authenticates as a GitHub App installation (RS256 JWT →
   installation access token), talks REST over httpx, and pushes over a
   token-authed remote. The hosted, webhook-driven path. Selected when the App
-  is configured (see service._build_github_client).
+  is configured (see service.build_github_client).
+- NoGitHub: an install with no App, inside a cluster (no operator session
+  either). Every operation refuses with one sentence naming the way in that
+  needs no repository: an app deployed from its contract (issue #198).
 
 Both share the auth-free local git mechanics in _LocalGit.
 """
 
 import json
 import logging
+import re
 import time
 from abc import ABC, abstractmethod
 from datetime import datetime
@@ -38,11 +42,63 @@ _ACCEPT = "application/vnd.github+json"
 
 
 class GitHubError(RuntimeError):
-    """A git, gh, or GitHub API call failed."""
+    """A git, gh, or GitHub API call failed.
+
+    `status` is the HTTP status when the call was a REST request (the App
+    client); None for a gh or git subprocess, whose stderr is the message."""
+
+    def __init__(self, message: str, status: int | None = None):
+        super().__init__(message)
+        self.status = status
+
+
+# What GitHub says when it declines a merge for a reason a person settles: a
+# branch rule wants a review or a check, the head moved, the base changed. The
+# App client sees the status; gh prints the same sentences on stderr.
+_MERGE_REFUSAL = re.compile(
+    r"rule violations|not mergeable|review (is )?required|required status check"
+    r"|protected branch|base branch was modified|cannot be cleanly created",
+    re.IGNORECASE,
+)
+
+
+# The two refusals that are not a person's to settle (#164). "Base branch was
+# modified" asks for a retry in so many words: a commit landed on the base
+# between the mergeability check and the merge. "not mergeable" while GitHub's
+# background check has not run yet is a race Gojira's own refresh (a force-push
+# of the setup branch) creates; the same words with a known state are a real
+# conflict or rule, and those stay a person's merge.
+_BASE_MOVED = re.compile(r"base branch was modified", re.IGNORECASE)
+_NOT_MERGEABLE = re.compile(r"not mergeable", re.IGNORECASE)
+
+
+def merge_base_moved(exc: GitHubError) -> bool:
+    """GitHub asked for the merge again: the base moved under the check."""
+    return bool(_BASE_MOVED.search(str(exc)))
+
+
+def merge_not_mergeable(exc: GitHubError) -> bool:
+    """GitHub said the PR is not mergeable; whether that is a race or a real
+    refusal is for `pr_mergeable` to say."""
+    return bool(_NOT_MERGEABLE.search(str(exc)))
+
+
+def merge_refused(exc: GitHubError) -> bool:
+    """GitHub refused THIS merge (405 not mergeable or rules, 409 head changed,
+    422 validation; or gh's text saying one of those), as opposed to the call
+    failing (a 5xx, a dead network). The first is a person's merge now; the
+    second is a step that should fail and be retried (#144)."""
+    if exc.status is not None:
+        return exc.status in (405, 409, 422)
+    return bool(_MERGE_REFUSAL.search(str(exc)))
 
 
 class GitHubClient(ABC):
     """The GitHub/git operations the provisioner needs."""
+
+    # False only for NoGitHub: the Connect page and the connect routes ask
+    # this before offering or accepting a repository.
+    available = True
 
     @abstractmethod
     def list_repos(self, limit: int = 200) -> list[str]:
@@ -60,6 +116,11 @@ class GitHubClient(ABC):
         ...
 
     @abstractmethod
+    def read_file(self, repo: str, path: str) -> str | None:
+        """The text of path at the repo's default branch, None when absent."""
+        ...
+
+    @abstractmethod
     def setup_pr_merged(self, repo: str) -> bool:
         """Whether the gojira/setup PR has been merged."""
         ...
@@ -67,6 +128,13 @@ class GitHubClient(ABC):
     @abstractmethod
     def pr_merged(self, repo: str, pr_url: str) -> bool:
         """Whether this specific PR has been merged."""
+        ...
+
+    @abstractmethod
+    def pr_mergeable(self, repo: str, pr_url: str) -> bool | None:
+        """Whether GitHub would merge this PR now: True, False (a conflict or a
+        rule), or None while its background mergeability check has not run
+        since the last head or base change (#164)."""
         ...
 
     @abstractmethod
@@ -91,6 +159,16 @@ class GitHubClient(ABC):
     @abstractmethod
     def set_repo_variable(self, repo: str, name: str, value: str) -> None:
         """Create or update an Actions repository variable."""
+        ...
+
+    @abstractmethod
+    def delete_repo_variable(self, repo: str, name: str) -> None:
+        """Remove an Actions repository variable; one that is not there is fine."""
+        ...
+
+    @abstractmethod
+    def repo_is_public(self, repo: str) -> bool:
+        """Whether anyone can read (and fork) the repository."""
         ...
 
     @abstractmethod
@@ -227,6 +305,14 @@ class GhCLI(_LocalGit, GitHubClient):
         result = self._runner.run([self._gh, "api", f"repos/{repo}/contents/{path}", "--silent"])
         return result.returncode == 0
 
+    def read_file(self, repo: str, path: str) -> str | None:
+        # The raw media type returns the file body itself, not the JSON+base64 envelope.
+        result = self._runner.run(
+            [self._gh, "api", "-H", "Accept: application/vnd.github.raw+json",
+             f"repos/{repo}/contents/{path}"]
+        )
+        return result.stdout if result.returncode == 0 else None
+
     def setup_pr_merged(self, repo: str) -> bool:
         out = self._exec(
             [self._gh, "pr", "list", "--repo", repo, "--head", SETUP_BRANCH,
@@ -241,6 +327,18 @@ class GhCLI(_LocalGit, GitHubClient):
              "--json", "state", "--jq", '.state == "MERGED"']
         )
         return out.strip() == "true"
+
+    def pr_mergeable(self, repo: str, pr_url: str) -> bool | None:
+        # gh renders GitHub's null/true/false as UNKNOWN/MERGEABLE/CONFLICTING.
+        out = self._exec(
+            [self._gh, "pr", "view", pr_url, "--repo", repo,
+             "--json", "mergeable", "--jq", ".mergeable"]
+        ).strip().upper()
+        if out == "MERGEABLE":
+            return True
+        if out == "CONFLICTING":
+            return False
+        return None
 
     def default_branch(self, repo: str) -> str:
         return self._exec(
@@ -269,6 +367,15 @@ class GhCLI(_LocalGit, GitHubClient):
 
     def set_repo_variable(self, repo: str, name: str, value: str) -> None:
         self._exec([self._gh, "variable", "set", name, "--repo", repo, "--body", value])
+
+    def delete_repo_variable(self, repo: str, name: str) -> None:
+        if self.repo_variable(repo, name) is None:  # `gh variable delete` fails on a missing one
+            return
+        self._exec([self._gh, "variable", "delete", name, "--repo", repo])
+
+    def repo_is_public(self, repo: str) -> bool:
+        out = self._exec([self._gh, "repo", "view", repo, "--json", "visibility", "--jq", ".visibility"])
+        return out.strip().lower() == "public"
 
     def dispatch_workflow(self, repo: str, workflow: str, ref: str) -> None:
         self._exec(
@@ -378,12 +485,12 @@ class GitHubAppClient(_LocalGit, GitHubClient):
     @staticmethod
     def _check(r: httpx.Response, what: str) -> None:
         if r.status_code >= 300:
-            raise GitHubError(f"{what} failed: {r.status_code} {r.text}")
+            raise GitHubError(f"{what} failed: {r.status_code} {r.text}", status=r.status_code)
 
     def _request(self, method: str, path: str, repo: str, **kwargs) -> httpx.Response:
         """An installation-scoped REST call for repo."""
         token = self._token(self.installation_id_for(repo))
-        headers = {**kwargs.pop("headers", {}), "Authorization": f"Bearer {token}", "Accept": _ACCEPT}
+        headers = {"Accept": _ACCEPT, **kwargs.pop("headers", {}), "Authorization": f"Bearer {token}"}
         return self._http.request(method, path, headers=headers, **kwargs)
 
     # --- GitHubClient surface ------------------------------------------------
@@ -423,6 +530,16 @@ class GitHubAppClient(_LocalGit, GitHubClient):
         self._check(r, f"check {path} in {repo}")
         return True
 
+    def read_file(self, repo: str, path: str) -> str | None:
+        r = self._request(
+            "GET", f"/repos/{repo}/contents/{path}", repo,
+            headers={"Accept": "application/vnd.github.raw+json"},
+        )
+        if r.status_code == 404:
+            return None
+        self._check(r, f"read {path} in {repo}")
+        return r.text
+
     def setup_pr_merged(self, repo: str) -> bool:
         owner = repo.split("/")[0]
         r = self._request(
@@ -437,6 +554,13 @@ class GitHubAppClient(_LocalGit, GitHubClient):
         r = self._request("GET", f"/repos/{repo}/pulls/{number}", repo)
         self._check(r, f"check merged state of PR {pr_url}")
         return bool(r.json()["merged"])
+
+    def pr_mergeable(self, repo: str, pr_url: str) -> bool | None:
+        number = int(pr_url.rstrip("/").rsplit("/", 1)[-1])
+        r = self._request("GET", f"/repos/{repo}/pulls/{number}", repo)
+        self._check(r, f"check mergeability of PR {pr_url}")
+        mergeable = r.json().get("mergeable")
+        return None if mergeable is None else bool(mergeable)
 
     def default_branch(self, repo: str) -> str:
         r = self._request("GET", f"/repos/{repo}", repo)
@@ -481,6 +605,17 @@ class GitHubAppClient(_LocalGit, GitHubClient):
         if r.status_code == 404:
             r = self._request("POST", f"/repos/{repo}/actions/variables", repo, json=body)
         self._check(r, f"set variable {name} in {repo}")
+
+    def delete_repo_variable(self, repo: str, name: str) -> None:
+        r = self._request("DELETE", f"/repos/{repo}/actions/variables/{name}", repo)
+        if r.status_code == 404:
+            return
+        self._check(r, f"delete variable {name} in {repo}")
+
+    def repo_is_public(self, repo: str) -> bool:
+        r = self._request("GET", f"/repos/{repo}", repo)
+        self._check(r, f"read {repo}")
+        return not bool(r.json().get("private", True))
 
     def deploy_history(self, repo: str, workflow: str, branch: str, limit: int = 10) -> list[dict]:
         r = self._request(
@@ -539,3 +674,38 @@ class GitHubAppClient(_LocalGit, GitHubClient):
         result = self._runner.run([self._git, "clone", url, str(workdir)])
         if result.returncode != 0:
             raise GitHubError(f"clone {repo} failed: {result.stderr or result.stdout}")
+
+
+NO_GITHUB = (
+    "this install has no GitHub App, so it connects no repositories: an app here is deployed "
+    "from its contract (paste it on the Connect page, or POST /api/v1/apps with contract). "
+    "To connect repositories, run make install again with GOJIRA_GITHUB_APP_ID and "
+    "GOJIRA_GITHUB_APP_PEM set"
+)
+
+
+class NoGitHubError(RuntimeError):
+    pass
+
+
+def _refuse(name: str):
+    def method(self, *args, **kwargs):
+        raise NoGitHubError(NO_GITHUB)
+
+    method.__name__ = name
+    return method
+
+
+# Every abstract operation refuses; listing repos is the one question with an
+# honest answer (none). Built from the ABC's own list so an operation added
+# there is refused here without anyone remembering to.
+NoGitHub: type[GitHubClient] = type(
+    "NoGitHub",
+    (GitHubClient,),
+    {
+        **{name: _refuse(name) for name in GitHubClient.__abstractmethods__},
+        "list_repos": lambda self, limit=200: [],
+        "available": False,
+        "__doc__": "An install with no GitHub App: refuses every GitHub operation with NO_GITHUB.",
+    },
+)

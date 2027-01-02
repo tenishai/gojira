@@ -3,6 +3,7 @@
 import pytest
 from fakes import RecordingRunner
 
+from gojira import gcp as gcp_module
 from gojira.gcp import GcloudClient, GCPError
 from gojira.shell import CommandResult
 
@@ -138,7 +139,7 @@ def test_delete_app_images_happy_path_deletes_each_digest():
     runner = RecordingRunner(
         results={
             "images list": CommandResult(
-                0, "sha256:aaa\nsha256:bbb\nsha256:ccc", ""
+                0, "sha256:aaa\t\nsha256:bbb\t1a2b3c\nsha256:ccc\t", ""
             )
         }
     )
@@ -149,22 +150,38 @@ def test_delete_app_images_happy_path_deletes_each_digest():
     assert count == 3
     assert runner.calls[0] == [
         "gcloud", "artifacts", "docker", "images", "list",
-        "us-east4-docker.pkg.dev/p/repo/app", "--format=value(DIGEST)",
+        "us-east4-docker.pkg.dev/p/repo/app", "--include-tags", "--format=value(DIGEST,TAGS)",
     ]
-    assert runner.calls[1:] == [
-        [
-            "gcloud", "artifacts", "docker", "images", "delete",
-            "us-east4-docker.pkg.dev/p/repo/app@sha256:aaa", "--delete-tags", "--quiet",
-        ],
-        [
-            "gcloud", "artifacts", "docker", "images", "delete",
-            "us-east4-docker.pkg.dev/p/repo/app@sha256:bbb", "--delete-tags", "--quiet",
-        ],
-        [
-            "gcloud", "artifacts", "docker", "images", "delete",
-            "us-east4-docker.pkg.dev/p/repo/app@sha256:ccc", "--delete-tags", "--quiet",
-        ],
-    ]
+    # the tagged digest (the index a deploy pinned) goes before the manifests it lists
+    assert [c[5].rsplit("@", 1)[1] for c in runner.calls[1:]] == ["sha256:bbb", "sha256:aaa", "sha256:ccc"]
+    assert all(c[:5] == ["gcloud", "artifacts", "docker", "images", "delete"]
+               and c[6:] == ["--delete-tags", "--quiet"] for c in runner.calls[1:])
+
+
+def test_delete_app_images_retries_a_manifest_whose_parent_went_later(monkeypatch):
+    """An index whose tag moved is untagged too; its children are refused
+    until it is gone, so they get one more pass (2026-10-22, multi-arch)."""
+    monkeypatch.setattr(gcp_module, "_sleep", lambda s: None)
+    class ParentFirst(RecordingRunner):
+        def __init__(self):
+            super().__init__()
+            self.gone = set()
+
+        def run(self, args, stdin=None):
+            self.calls.append(args)
+            joined = " ".join(args)
+            if "images list" in joined:
+                return CommandResult(0, "sha256:child\t\nsha256:oldindex\t", "")
+            digest = args[5].rsplit("@", 1)[1]
+            if digest == "sha256:child" and "sha256:oldindex" not in self.gone:
+                return CommandResult(1, "", "ERROR: manifest is referenced by parent manifests: x")
+            self.gone.add(digest)
+            return CommandResult(0, "", "")
+
+    runner = ParentFirst()
+    count = GcloudClient(runner=runner).delete_app_images("us-east4-docker.pkg.dev/p/repo", "app")
+    assert count == 2
+    assert [c[5].rsplit("@", 1)[1] for c in runner.calls[1:]] == ["sha256:child", "sha256:oldindex", "sha256:child"]
 
 
 def test_delete_app_images_empty_list_issues_no_delete_calls():
@@ -294,3 +311,149 @@ def test_a_deleted_provider_is_restored_and_a_new_one_created():
     GcloudClient(runner=runner).create_wif_provider("p", "gojira", "github", "acme")
     assert runner.verbs() == ["describe", "create-oidc"]
     assert "--attribute-condition=assertion.repository_owner == 'acme'" in runner.calls[1]
+
+
+# --- copy_image: the real client, driven through a fake runner ------------------
+#
+# v1.6.1 crashed on the first live press of "Upgrade to": copy_image read
+# `self._runner`, an attribute the constructor never set, and every other test
+# reaches copy_image through FakeGCP. These drive GcloudClient itself.
+
+
+class StdinRecorder:
+    """Records (args, stdin) per call; answers by substring of the joined argv."""
+
+    def __init__(self, results=None):
+        self.results = results or {}
+        self.calls: list[tuple[list[str], str | None]] = []
+
+    def run(self, args, stdin=None):
+        self.calls.append((args, stdin))
+        joined = " ".join(args)
+        for needle, result in self.results.items():
+            if needle in joined:
+                return result
+        return CommandResult(0, "", "")
+
+
+def test_copy_image_logs_into_each_google_host_with_the_token_then_copies():
+    runner = StdinRecorder({"print-access-token": CommandResult(0, "tok\n", "")})
+    client = GcloudClient(runner=runner)
+
+    client.copy_image("ghcr.io/acme/a@sha256:abc", "us-east4-docker.pkg.dev/p/r/a:1.0")
+
+    assert runner.calls == [
+        (["gcloud", "auth", "print-access-token"], None),
+        (["crane", "auth", "login", "us-east4-docker.pkg.dev",
+          "-u", "oauth2accesstoken", "--password-stdin"], "tok\n"),
+        (["crane", "copy", "ghcr.io/acme/a@sha256:abc", "us-east4-docker.pkg.dev/p/r/a:1.0"], None),
+    ]
+
+
+def test_copy_image_between_two_google_hosts_logs_into_both_once():
+    runner = StdinRecorder()
+    client = GcloudClient(runner=runner)
+
+    client.copy_image("gcr.io/p/a:1.0", "us-east4-docker.pkg.dev/p/r/a:1.0")
+
+    logins = [args[3] for args, _ in runner.calls if args[:3] == ["crane", "auth", "login"]]
+    assert logins == ["gcr.io", "us-east4-docker.pkg.dev"]
+    assert runner.calls[-1][0][:2] == ["crane", "copy"]
+
+
+def test_copy_image_failure_names_the_copy():
+    runner = StdinRecorder({"crane copy": CommandResult(1, "", "MANIFEST_UNKNOWN")})
+    client = GcloudClient(runner=runner)
+
+    with pytest.raises(GCPError, match=r"crane copy ghcr.io/acme/a:1 -> .*MANIFEST_UNKNOWN"):
+        client.copy_image("ghcr.io/acme/a:1", "us-east4-docker.pkg.dev/p/r/a:1")
+
+
+def test_delete_app_images_waits_for_the_registry_to_forget_a_deleted_index(monkeypatch):
+    """The trial's teardown (2026-12-20): the index went, and one platform
+    manifest stayed "referenced by parent" for some seconds after; an immediate
+    second pass gave up, the uninstall's purge deleted it minutes later. The
+    refused manifest is tried again after growing pauses, and what did go is
+    counted even when the last one never does."""
+    pauses = []
+    monkeypatch.setattr(gcp_module, "_sleep", pauses.append)
+
+    class SlowRegistry(RecordingRunner):
+        def __init__(self, forgets_after: int):
+            super().__init__()
+            self.attempts = 0
+            self.forgets_after = forgets_after
+
+        def run(self, args, stdin=None):
+            self.calls.append(args)
+            if "images list" in " ".join(args):
+                return CommandResult(0, "sha256:index\tv1\nsha256:child\t", "")
+            digest = args[5].rsplit("@", 1)[1]
+            if digest == "sha256:child":
+                self.attempts += 1
+                if self.attempts <= self.forgets_after:
+                    return CommandResult(1, "", "ERROR: manifest is referenced by parent manifests: index")
+            return CommandResult(0, "", "")
+
+    runner = SlowRegistry(forgets_after=2)                 # refused twice, accepted on the third try
+    assert GcloudClient(runner=runner).delete_app_images("us-east4-docker.pkg.dev/p/repo", "app") == 2
+    assert pauses == [2.0, 5.0]                            # waited between the passes, not before the first
+
+    pauses.clear()
+    forever = SlowRegistry(forgets_after=99)
+    with pytest.raises(gcp_module.ImagesLeft) as caught:
+        GcloudClient(runner=forever).delete_app_images("us-east4-docker.pkg.dev/p/repo", "app")
+    assert caught.value.deleted == 1 and "still referenced by a parent after 37s" in str(caught.value)
+    assert pauses == [2.0, 5.0, 10.0, 20.0]
+
+
+LOST_OPERATION = (
+    "Digests:\n- r/app@sha256:index\nDelete request issued.\n"
+    "Waiting for operation [op] to complete...\n.....failed.\n"
+    "ERROR: (gcloud.artifacts.docker.images.delete) PERMISSION_DENIED: "
+    "Permission denied on operation op (or it may not exist)."
+)
+
+
+def test_delete_app_images_believes_the_registry_over_gcloud(monkeypatch):
+    """The trial's Remove press (2026-12-20): every app lost one digest to
+    "Permission denied on operation ... (or it may not exist)" while gcloud
+    polled the delete's own operation; Gojira stopped at it, never tried the
+    rest, and the purge found the repo already empty. After any error but the
+    registry's refusal the registry is asked: gone counts, the rest are still
+    tried, and what stays is named by its error line, not "Digests:"."""
+    monkeypatch.setattr(gcp_module, "_sleep", lambda s: None)
+
+    class LosesTheOperation(RecordingRunner):
+        def __init__(self, still_there: bool):
+            super().__init__()
+            self.still_there = still_there
+
+        def run(self, args, stdin=None):
+            self.calls.append(args)
+            joined = " ".join(args)
+            if "images list" in joined:
+                return CommandResult(0, "sha256:index\tv1\nsha256:a\t\nsha256:b\t", "")
+            if "images describe" in joined:
+                if self.still_there:
+                    return CommandResult(0, "", "")
+                return CommandResult(1, "", "ERROR: (gcloud.artifacts.docker.images.describe) Image not found.")
+            if args[5].endswith("sha256:index"):
+                return CommandResult(1, "", LOST_OPERATION)
+            return CommandResult(0, "", "")
+
+    gone = LosesTheOperation(still_there=False)
+    assert GcloudClient(runner=gone).delete_app_images("r", "app") == 3
+    assert [(c[4], c[5].rsplit("@", 1)[1]) for c in gone.calls[1:]] == [
+        ("delete", "sha256:index"), ("describe", "sha256:index"),
+        ("delete", "sha256:a"), ("delete", "sha256:b"),
+    ]
+
+    stays = LosesTheOperation(still_there=True)
+    with pytest.raises(gcp_module.ImagesLeft) as caught:
+        GcloudClient(runner=stays).delete_app_images("r", "app")
+    assert caught.value.deleted == 2                      # the other two were still tried
+    assert str(caught.value) == (
+        "r/app@sha256:index: ERROR: (gcloud.artifacts.docker.images.delete) PERMISSION_DENIED: "
+        "Permission denied on operation op (or it may not exist)."
+    )

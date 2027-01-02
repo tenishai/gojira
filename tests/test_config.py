@@ -34,6 +34,24 @@ def test_env_interpolation_default(tmp_path):
     assert cfg.github.app_id == "fallback"
 
 
+def test_env_interpolation_default_stands_in_for_an_empty_value(tmp_path, monkeypatch):
+    """`${VAR:-default}` reads like the shell's: unset OR empty takes the default.
+    The install ConfigMap writes every knob the operator left blank as "", and
+    its template's default must win over that (v1.7.0 on dev: GOJIRA_RELEASES=""
+    reached config.releases and the Clusters card listed a registry named "")."""
+    monkeypatch.setenv("GOJIRA_EMPTY_VAR", "")
+    path = tmp_path / "config.yaml"
+    path.write_text(
+        "releases: ${GOJIRA_EMPTY_VAR:-ghcr.io/example/gojira}\n"
+        "version: ${GOJIRA_EMPTY_VAR:-}\n"
+        "github:\n  app_id: ${GOJIRA_EMPTY_VAR}\n"
+    )
+    cfg = load_config(path)
+    assert cfg.releases == "ghcr.io/example/gojira"
+    assert cfg.version == ""
+    assert cfg.github.app_id == ""
+
+
 def test_unset_env_without_default_raises(tmp_path):
     path = tmp_path / "config.yaml"
     path.write_text("github:\n  app_id: ${GOJIRA_DEFINITELY_UNSET}\n")
@@ -92,15 +110,23 @@ def test_grantable_cluster_roles_accept_install_value_string():
 
 
 def test_observe_clusters_accept_install_value_string():
-    """GOJIRA_OBSERVE_CLUSTERS arrives as one comma list; each name gets the
-    argus defaults. Empty means no cluster is observed. The mapping form an
-    operator writes by hand still round-trips."""
+    """GOJIRA_OBSERVE_CLUSTERS arrives as one comma list; a bare name gets the
+    noto defaults, `name=namespace/service_account` says where noto lives on a
+    cluster whose platform predates the rename. Empty means no cluster is
+    observed. The mapping form an operator writes by hand still round-trips."""
     from gojira.config import ObserveClusterConfig
 
     cfg = Config.model_validate({"observe": {"clusters": "prod-east, sandbox,"}})
     assert cfg.observe.clusters == {
         "prod-east": ObserveClusterConfig(), "sandbox": ObserveClusterConfig(),
     }
+    assert ObserveClusterConfig() == ObserveClusterConfig(namespace="noto", service_account="noto-observe")
+    old = Config.model_validate(
+        {"observe": {"clusters": "legacy=argus/argus-observe, ns-only=obs, prod-east"}}
+    ).observe.clusters
+    assert old["legacy"] == ObserveClusterConfig(namespace="argus", service_account="argus-observe")
+    assert old["ns-only"] == ObserveClusterConfig(namespace="obs", service_account="noto-observe")
+    assert old["prod-east"] == ObserveClusterConfig()
     assert Config.model_validate({"observe": {"clusters": ""}}).observe.clusters == {}
     hand = Config.model_validate(
         {"observe": {"clusters": {"dev": {"namespace": "obs", "service_account": "sa"}}}}

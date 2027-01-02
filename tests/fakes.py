@@ -28,6 +28,9 @@ class FakeGCPClient(GCPClient):
         self.project_bindings = set(e.get("project_bindings", []))  # (project, member, role)
         self.artifact_repos = set(e.get("artifact_repos", []))
         self.dns_access = set(e.get("dns_access", []))  # (project, location, cluster)
+        self.autopilot = set(e.get("autopilot", []))  # (project, location, cluster)
+        self.repo_bindings = set(e.get("repo_bindings", []))  # (project, location, repo, member, role)
+        self.cred_access: dict[str, str] = {}  # cluster -> access mode of the last get_gke_credentials
         self.app_images = {k: list(v) for k, v in e.get("app_images", {}).items()}  # "{ar_repo}/{name}" -> [digests]
         self.image_digests = dict(e.get("image_digests", {}))  # "image:tag" -> "sha256:..."
         self.calls: list[str] = []
@@ -38,6 +41,30 @@ class FakeGCPClient(GCPClient):
     def image_digest(self, image, tag):
         self.calls.append(f"image_digest:{image}:{tag}")
         return self.image_digests.get(f"{image}:{tag}")
+
+    # list_tags: the tags of a repository, from image_digests ("repo:tag" ->
+    # digest); list_error raises instead (a registry that cannot be read)
+    list_error: Exception | None = None
+
+    def list_tags(self, repository):
+        self.calls.append(f"list_tags:{repository}")
+        if self.list_error is not None:
+            raise self.list_error
+        prefix = repository + ":"
+        return [(k[len(prefix):], v) for k, v in self.image_digests.items()
+                if k.startswith(prefix) and "/" not in k[len(prefix):]]
+
+    # copy_image: raises copy_error when set; else the target holds the
+    # source's digest (copied_digest overrides it, to script a wrong copy)
+    copy_error: Exception | None = None
+    copied_digest: str | None = None
+
+    def copy_image(self, source, target):
+        self.calls.append(f"copy_image:{source}->{target}")
+        if self.copy_error is not None:
+            raise self.copy_error
+        digest = self.copied_digest or (source.split("@", 1)[1] if "@" in source else "sha256:" + "0" * 64)
+        self.image_digests[target] = digest
 
     def api_enabled(self, project, api):
         return api in self.enabled_apis
@@ -105,9 +132,20 @@ class FakeGCPClient(GCPClient):
         self.calls.append(f"create_ar:{project}/{location}/{repo}")
         self.artifact_repos.add((project, location, repo))
 
-    def get_gke_credentials(self, project, location, cluster):
+    def get_gke_credentials(self, project, location, cluster, access="dns"):
         self.calls.append(f"get_creds:{cluster}")
+        self.cred_access[cluster] = access
         return f"gke_{project}_{location}_{cluster}"
+
+    def cluster_is_autopilot(self, project, location, cluster):
+        return (project, location, cluster) in self.autopilot
+
+    def repo_has_binding(self, project, location, repo, member, role):
+        return (project, location, repo, member, role) in self.repo_bindings
+
+    def add_repo_binding(self, project, location, repo, member, role):
+        self.calls.append(f"repo_bind:{project}/{repo}:{member}:{role}")
+        self.repo_bindings.add((project, location, repo, member, role))
 
     def dns_access_enabled(self, project, location, cluster):
         return (project, location, cluster) in self.dns_access
@@ -147,6 +185,23 @@ class FakeGCPClient(GCPClient):
         return len(digests)
 
 
+def _merge(live: dict, patch: dict) -> dict:
+    """What `kubectl patch --type=strategic` does to the two shapes Gojira
+    patches: maps merge key by key, a `containers` list merges by name."""
+    out = dict(live)
+    for k, v in patch.items():
+        if isinstance(v, dict) and isinstance(out.get(k), dict):
+            out[k] = _merge(out[k], v)
+        elif k == "containers" and isinstance(v, list) and isinstance(out.get(k), list):
+            by_name = {c.get("name"): dict(c) for c in out[k]}
+            for c in v:
+                by_name[c.get("name")] = {**by_name.get(c.get("name"), {}), **c}
+            out[k] = list(by_name.values())
+        else:
+            out[k] = v
+    return out
+
+
 class FakeKubectlClient(KubectlClient):
     """In-memory cluster namespaces (one instance per cluster)."""
 
@@ -165,6 +220,10 @@ class FakeKubectlClient(KubectlClient):
     def ensure_namespace(self, namespace, labels):
         self.calls.append(f"ensure_ns:{namespace}")
         self.namespaces[namespace] = labels
+
+    def label_namespace(self, namespace, labels):
+        self.calls.append(f"label_ns:{namespace}")
+        self.namespaces[namespace] = {**self.namespaces.get(namespace, {}), **labels}
 
     def delete_namespace(self, namespace):
         self.calls.append(f"delete_ns:{namespace}")
@@ -200,6 +259,19 @@ class FakeKubectlClient(KubectlClient):
     def create_job_from_cronjob(self, namespace, name, cronjob):
         self.calls.append(f"job:{namespace}/{name}<-{cronjob}")
 
+    # patch: strategic merge into the live object, containers matched by name
+    def patch(self, namespace, kind, name, patch):
+        self.calls.append(f"patch:{namespace}/{kind}/{name}")
+        key = (namespace, kind.lower(), name)
+        self.resources[key] = _merge(self.resources.get(key) or {}, patch)
+
+    # rollout_status: preset rollout_failure to script a roll that never finishes
+    rollout_failure: str | None = None
+
+    def rollout_status(self, namespace, deployment, timeout_seconds):
+        self.calls.append(f"rollout:{namespace}/{deployment}")
+        return self.rollout_failure
+
     # observe: preset job_failure (None = Complete) / job_log_text to script the Job outcome
     job_failure: str | None = None
     job_log_text = "ARGUS_SUMMARY observed app/dev: 3 steps applied, 1 skipped, contract abc123def456"
@@ -228,9 +300,10 @@ class FakeGitHubClient(GitHubClient):
 
     def __init__(self, *, default_branch="main", existing_pr=None, repos=None,
                  dockerfile=True, pr_merged=False, merged_urls=None, installation_id=0,
-                 deploy_history=None):
+                 deploy_history=None, contract=None):
         self._default_branch = default_branch
         self.dockerfile = dockerfile
+        self.contract = contract  # gojira.yaml text at the default branch, if any
         # Repo-history default for setup_pr_merged() (see that method's
         # docstring for why this can't just live on self.pr_merged).
         self._repo_ever_merged = pr_merged
@@ -243,6 +316,14 @@ class FakeGitHubClient(GitHubClient):
         self.cloned = None
         self.branch = None
         self.variables: dict[tuple[str, str], str] = {}  # (repo, name) -> value
+        self.public_repos: set[str] = set()  # repo_is_public(); everything else is private
+        self.merge_error: Exception | None = None  # merge_pr raises this when set
+        # merge_pr raises these one per call, before falling back to merge_error
+        # (a GitHub that says "try again" once, then merges).
+        self.merge_errors: list[Exception] = []
+        # pr_mergeable answers these one per call, then True (GitHub's
+        # background check: None until it has run, #164).
+        self.mergeable_answers: list = []
         self.committed = False
         self.pushed = None
         self.tags: list[tuple[str, str, str]] = []  # (repo, tag, sha)
@@ -262,6 +343,9 @@ class FakeGitHubClient(GitHubClient):
     def file_exists(self, repo, path):
         return self.dockerfile if path == "Dockerfile" else True
 
+    def read_file(self, repo, path):
+        return self.contract if path == "gojira.yaml" else None
+
     def setup_pr_merged(self, repo):
         """Repo-history check ("was ANY closed setup PR ever merged").
 
@@ -277,6 +361,12 @@ class FakeGitHubClient(GitHubClient):
         """Whether this specific PR has been merged (tracked by URL)."""
         return pr_url in self.merged_urls
 
+    def pr_mergeable(self, repo, pr_url):
+        self.calls.append(f"pr_mergeable:{pr_url}")
+        if self.mergeable_answers:
+            return self.mergeable_answers.pop(0)
+        return True
+
     def head_sha(self, repo):
         return "abc123def456"
 
@@ -289,6 +379,12 @@ class FakeGitHubClient(GitHubClient):
 
     def set_repo_variable(self, repo, name, value):
         self.variables[(repo, name)] = value
+
+    def delete_repo_variable(self, repo, name):
+        self.variables.pop((repo, name), None)
+
+    def repo_is_public(self, repo):
+        return repo in self.public_repos
 
     def dispatch_workflow(self, repo, workflow, ref):
         if self.dispatch_error:
@@ -324,10 +420,17 @@ class FakeGitHubClient(GitHubClient):
         if getattr(self, "nothing_to_commit", False):
             return False
         self.committed = True
+        self.commit_messages = getattr(self, "commit_messages", []) + [message]
         return True
+
+    # push raises push_error once when set (a branch's rules turning the push away)
+    push_error: Exception | None = None
 
     def push(self, workdir, branch):
         self.calls.append(f"push:{branch}")
+        if self.push_error is not None:
+            exc, self.push_error = self.push_error, None
+            raise exc
         self.pushed = branch
 
     def existing_pr(self, repo, head):
@@ -341,6 +444,10 @@ class FakeGitHubClient(GitHubClient):
 
     def merge_pr(self, repo, pr_url):
         self.calls.append(f"merge_pr:{pr_url}")
+        if self.merge_errors:
+            raise self.merge_errors.pop(0)
+        if self.merge_error is not None:   # tests: GitHub declines or the call fails
+            raise self.merge_error
         self.merged.append(pr_url)
         self.merged_urls.add(pr_url)
         self._repo_ever_merged = True

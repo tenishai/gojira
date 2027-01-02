@@ -134,16 +134,16 @@ class AuthConfig(BaseModel):
 
 
 class ObserveClusterConfig(BaseModel):
-    """Where argus lives on one cluster. The minimal real-world entry is the
+    """Where noto lives on one cluster. The minimal real-world entry is the
     defaults — an empty mapping value enables observe for that cluster."""
 
-    namespace: str = "argus"
-    service_account: str = "argus-observe"
+    namespace: str = "noto"
+    service_account: str = "noto-observe"
 
 
 class ObserveConfig(BaseModel):
     """Born observed: hand each provisioned app's contract to an in-cluster
-    `argus observe` Job (co-designed with argus, 2026-09-17). Feature-off-
+    `noto observe` Job (co-designed with noto, then named argus, 2026-09-17). Feature-off-
     when-absent: no job_image or no entry for an env's cluster = the step
     skips. job_image should be digest-pinned (tag for humans, digest for
     receipts — #37).
@@ -151,30 +151,48 @@ class ObserveConfig(BaseModel):
 
     job_image: str = ""
     ttl_seconds: int = 600            # completed Jobs clean themselves up
-    active_deadline_seconds: int = 900  # argus's own outer bound on the summary line
+    active_deadline_seconds: int = 900  # noto's own outer bound on the summary line
     clusters: dict[str, ObserveClusterConfig] = {}
 
     @field_validator("clusters", mode="before")
     @classmethod
     def _clusters_from_string(cls, v):
         # The in-cluster configmap hands this over as one env var
-        # (GOJIRA_OBSERVE_CLUSTERS, a comma list of registered cluster names):
-        # ${VAR} interpolation reaches values, never mapping keys, so a
-        # string is the only shape the install path can deliver. Each name
-        # gets the defaults (argus namespace, argus-observe SA); an operator
-        # who needs anything else writes the mapping form. Empty means none.
+        # (GOJIRA_OBSERVE_CLUSTERS): ${VAR} interpolation reaches values,
+        # never mapping keys, so a string is the only shape the install path
+        # can deliver. Each comma-separated entry is a registered cluster
+        # name, optionally followed by where noto lives on that cluster:
+        # `name`, `name=namespace` or `name=namespace/service_account`. A bare
+        # name gets the defaults (noto namespace, noto-observe SA); an install
+        # whose platform predates the rename writes `name=argus/argus-observe`.
+        # Empty means none.
         if isinstance(v, str):
-            return {name.strip(): {} for name in v.split(",") if name.strip()}
+            clusters = {}
+            for entry in v.split(","):
+                entry = entry.strip()
+                if not entry:
+                    continue
+                name, _, where = entry.partition("=")
+                namespace, _, sa = where.partition("/")
+                cfg = {}
+                if namespace.strip():
+                    cfg["namespace"] = namespace.strip()
+                if sa.strip():
+                    cfg["service_account"] = sa.strip()
+                clusters[name.strip()] = cfg
+            return clusters
         return v
 
 
 class CIConfig(BaseModel):
-    # A self-hosted runner label (e.g. "spark"). Generated workflows run on
-    # `${{ vars.CI_RUNNER || 'ubuntu-latest' }}`; when set, provisioning
-    # writes CI_RUNNER as a repository variable on every connected repo. A
-    # repository variable, not an organization one: on GitHub's Free plan
-    # org-level variables never reach private repositories (2026-09-30).
-    # Empty: GitHub's hosted runners.
+    # A self-hosted runner label (e.g. "my-runners"). Generated workflows run on
+    # `${{ vars.GOJIRA_CI_RUNNER || 'ubuntu-latest' }}`; when set, provisioning
+    # writes GOJIRA_CI_RUNNER as a repository variable on every connected
+    # private repo, and removes it again when this is emptied. A public repo
+    # never gets one: its workflows run on GitHub's hosted runners outright
+    # (issue #155). A repository variable, not an organization one: on
+    # GitHub's Free plan org-level variables never reach private repositories
+    # (2026-09-30). Empty: GitHub's hosted runners.
     runner: str = ""
     # Values a contract may reference instead of writing: `build_args:
     # {EXTRA_INDEX_URL: ${GOJIRA_PYTHON_INDEX}}` in gojira.yaml reads
@@ -221,6 +239,14 @@ class IamConfig(BaseModel):
 
 
 class Config(BaseModel):
+    # What this install built and runs: the image tag bootstrap derived from
+    # the checkout (a release tag such as v1.2.0, or v1.2.0-3-g<sha> between
+    # releases). Shown on every page and by /healthz; empty when run by hand.
+    version: str = ""
+    # Where Gojira's own release images are published: the Clusters page reads
+    # it to say which release is newest, and an Upgrade press copies from it
+    # (issue #178). A fork that publishes elsewhere sets GOJIRA_RELEASES.
+    releases: str = "ghcr.io/tenishai/gojira"
     auth: AuthConfig = AuthConfig()
     ci: CIConfig = CIConfig()
     iam: IamConfig = IamConfig()
@@ -233,11 +259,20 @@ class Config(BaseModel):
 
 
 def _interpolate(value: str) -> str:
-    """Replace ${VAR} or ${VAR:-default} with environment values."""
+    """Replace ${VAR} or ${VAR:-default} with environment values.
+
+    `:-` means what it means in a shell: the default stands in when the
+    variable is unset OR empty. The install ConfigMap (deploy/configmap.yaml)
+    relies on that: bootstrap writes every knob the operator left blank as an
+    empty value, and the template's default has to win over it. Before this
+    read, an empty GOJIRA_RELEASES in the ConfigMap reached config.releases
+    as "" and the Clusters card asked crane to list a registry named ""."""
 
     def repl(m: re.Match) -> str:
         var, default = m.group(1), m.group(2)
-        resolved = os.environ.get(var, default)
+        resolved = os.environ.get(var)
+        if default is not None and not resolved:
+            resolved = default
         if resolved is None:
             raise ValueError(f"config references unset environment variable {var}")
         return resolved

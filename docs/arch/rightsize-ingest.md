@@ -1,7 +1,7 @@
 ---
 card: arch-card:gojira-rightsize-ingest
-updated: 2026-10-07
-anchor: gojira/sizing/service.py sha=f7c4ead763f6371db967e9b88a58bee4484b7533
+updated: 2026-12-09
+anchor: gojira/sizing/service.py sha=7fb67407a9e169a00cef25b762db4cd4f305eadc
 anchor: gojira/sizing/recommender.py sha=451b9a415055c9c9f0d5ddcca0f9da5402bfa8f7
 anchor: gojira/sizing/profile.py sha=d56d01b67d9b5f47810d9561ed17ae3f49b7418e
 ---
@@ -50,3 +50,4 @@ API: `UsageProfile`, `ResourceUsage` (profile.py); `ingest_usage`,
 `usage_history`, `mint_agent_token`, `open_pr_for`, `IngestError`
 (service.py); `Recommender`, `PercentileRecommender`, `recompute_for_app`,
 `upsert_recommendation` (recommender.py).
+CHANGE 2026-12-09: `ingest_profile` returns the row it just wrote, asserted present for mypy (#190); no behaviour change.

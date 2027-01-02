@@ -31,8 +31,13 @@ jobs:
 {% if not loop.first %}
     needs: deploy-{{ spec.promote_envs[loop.index0 - 1].name }}
 {% endif %}
-    # A repo or org variable CI_RUNNER names a self-hosted runner label; unset, GitHub's.
-    runs-on: {{ "${{ vars.CI_RUNNER || 'ubuntu-latest' }}" }}
+{% if spec.public_repo %}
+    # A public repository: GitHub's hosted runners, whatever the install names.
+    runs-on: ubuntu-latest
+{% else %}
+    # The repository variable GOJIRA_CI_RUNNER names a self-hosted runner label; unset, GitHub's.
+    runs-on: {{ "${{ vars.GOJIRA_CI_RUNNER || 'ubuntu-latest' }}" }}
+{% endif %}
 {% if env.gated %}
     environment: production
 {% endif %}
@@ -52,7 +57,7 @@ jobs:
 {{ d.require_vars(source, source.platform_variables()) }}
 {% endif %}
 
-{{ d.contract_check() }}
+{{ d.contract_check(pyyaml) }}
 
       - id: auth
         uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed  # v2.1.13
@@ -60,7 +65,9 @@ jobs:
           workload_identity_provider: {{ d.v(env, 'WIF_PROVIDER') }}
           service_account: {{ d.v(env, 'DEPLOY_SA') }}
 
-      - uses: google-github-actions/setup-gcloud@e427ad8a34f8676edf47cf7d7925499adf3eb74f  # v2.2.1
+{{ d.setup_gcloud() }}
+
+{{ d.runner_tools(kustomize) }}
 {% if source %}
 
       - uses: imjasonh/setup-crane@31b88efe9de28ae0ffa220711af4b60be9435f6e  # v0.4
@@ -76,6 +83,17 @@ jobs:
           gcloud auth configure-docker "${SOURCE_IMAGE%%/*}" --quiet
           gcloud auth configure-docker "${IMAGE%%/*}" --quiet
           crane copy "$SOURCE_IMAGE:$GITHUB_REF_NAME" "$IMAGE:$GITHUB_REF_NAME"
+{% elif spec.published_image %}
+
+      - uses: imjasonh/setup-crane@31b88efe9de28ae0ffa220711af4b60be9435f6e  # v0.4
+
+      - name: Copy the published image (no build)
+        # See gojira-ci.yaml: the contract names an image; it is copied, not built.
+        run: |
+          gcloud auth configure-docker "${IMAGE%%/*}" --quiet
+          SOURCE={{ spec.published_image | shell }}
+          case "$SOURCE" in *.pkg.dev/*|*gcr.io/*) gcloud auth configure-docker "${SOURCE%%/*}" --quiet ;; esac
+          crane copy "$SOURCE" "$IMAGE:$GITHUB_REF_NAME"
 {% else %}
 
       - name: Configure docker for Artifact Registry
@@ -97,7 +115,11 @@ jobs:
           cluster_name: {{ d.v(env, 'GKE_CLUSTER') }}
           location: {{ d.v(env, 'LOCATION') }}
           project_id: {{ d.v(env, 'PROJECT') }}
+{% if env.access == 'internal' %}
+          use_internal_ip: true  # the cluster is registered with internal access; see gojira-ci.yaml
+{% else %}
           use_dns_based_endpoint: true  # see gojira-ci.yaml (finding #14)
+{% endif %}
 
-{{ d.deploy_step(env.name, env.namespace, spec.app, '$GITHUB_REF_NAME', is_cron, spec.ksa_name if spec.identity else '') }}
+{{ d.deploy_step(env.name, env.namespace, spec.app, '$GITHUB_REF_NAME', is_cron, spec.ksa_name if spec.identity else '', retired) }}
 {% endfor %}

@@ -1,0 +1,22 @@
+{# Whether Gojira can reach one cluster and find its image store, checked
+   after the Clusters page renders (GET /clusters/{id}/check), so one slow
+   cluster holds up one cell. #}
+<td id="check-{{ c.id }}"{% if not check %} hx-get="/clusters/{{ c.id }}/check" hx-trigger="load" hx-swap="outerHTML"{% endif %}>
+  {% if not check %}<span class="badge h-unknown">Checking…</span>
+  {% else %}
+    {% if check.error %}{% set f = check.error | failure %}
+    <span class="badge h-down">Can't use it</span>
+    <small>{{ f.cause or f.said or "Gojira couldn't reach the cluster." }}</small>
+    {% if f.raw %}<details><summary style="font-size:13px">What the tool said</summary><pre class="mono raw">{{ f.raw }}</pre></details>{% endif %}
+    {% else %}
+    <span class="badge h-ok">Reachable</span>
+    {% endif %}
+    {% if check.images == "missing" %}
+    <small>Its image store doesn't exist yet. Gojira makes it when it sets up the first app.</small>
+    {% elif check.images_error %}{% set f = check.images_error | failure %}
+    <small>Couldn't check its image store. {{ f.cause or f.said }}</small>
+    {% if f.raw %}<details><summary style="font-size:13px">What the tool said</summary><pre class="mono raw">{{ f.raw }}</pre></details>{% endif %}
+    {% endif %}
+    <small><a href="#" hx-get="/clusters/{{ c.id }}/check" hx-target="#check-{{ c.id }}" hx-swap="outerHTML">Check again</a></small>
+  {% endif %}
+</td>

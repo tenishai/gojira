@@ -170,14 +170,14 @@ def web(tmp_path):
 def test_deploy_button_deploys_and_page_shows_token(web):
     client, kubectl_for = web
     page = client.get("/clusters").text
-    assert "Deploy agent" in page and "token minted" not in page
+    assert "Turn on" in page and "Reinstall" not in page
 
     r = client.post("/clusters/1/deploy-agent", follow_redirects=False)
     assert r.status_code == 303 and r.headers["location"] == "/clusters"
     assert kubectl_for.by_cluster["sandbox"].applied  # manifests reached the cluster
 
     page = client.get("/clusters").text
-    assert "token minted" in page and "rotate token" in page
+    assert "Reinstall" in page and "Turn on</button>" not in page
 
 
 def test_deploy_button_surfaces_failure(web):
@@ -185,4 +185,4 @@ def test_deploy_button_surfaces_failure(web):
 
     client, _ = web
     r = client.post("/clusters/99/deploy-agent", follow_redirects=False)
-    assert "error=no such cluster" in unquote(r.headers["location"])
+    assert "error=That cluster isn't added to Gojira" in unquote(r.headers["location"])

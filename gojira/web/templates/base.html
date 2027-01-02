@@ -34,11 +34,25 @@
     .b-running,.b-provisioning,.b-awaiting_pr { background:#dbeafe; color:#1e40af; }
     .b-failed { background:#fee2e2; color:#991b1b; }
     .b-pending { background:#f3f4f6; color:#6b7280; }
-    .muted { color:var(--muted); } .err { color:#991b1b; font-size:13px; }
+    .muted { color:var(--muted); } .err { color:#991b1b; font-size:13px; } .ok { color:#16b653; font-size:13px; }
+    .news { font-size:inherit; font-weight:600; }  /* how the last action ended: as loud as the heading */
     .mono { font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:12.5px; }
     .step { display:flex; align-items:center; gap:10px; padding:6px 0; border-bottom:1px solid var(--line); }
     .step:last-child { border-bottom:none; }
     .step .name { flex:1; } .scope { color:var(--muted); font-size:12px; }
+    .step > .badge { min-width:96px; text-align:center; }
+    .step .detail { display:block; color:var(--muted); font-size:12px; overflow-wrap:anywhere; }
+    .step .detail.err { color:#991b1b; font-size:13px; }
+    pre.raw { white-space:pre-wrap; overflow-wrap:anywhere; font-size:12px; max-height:240px; overflow:auto;
+              background:var(--soft, #f6f7f9); padding:8px; border-radius:6px; margin:4px 0 0; }
+    .h-ok { background:#dcfce7; color:#166534; } .h-partial { background:#fef3c7; color:#92400e; }
+    .h-down { background:#fee2e2; color:#991b1b; } .h-unknown { background:#f3f4f6; color:#6b7280; }
+    textarea { width:100%; padding:8px 10px; border:1px solid var(--line); border-radius:8px; }
+    details > summary { cursor:pointer; color:var(--accent); margin:4px 0; }
+    ::placeholder { color:#b6bac1; }
+    form.stack label.choice { display:flex; align-items:flex-start; gap:8px; color:var(--fg); font-size:14px; margin:6px 0; }
+    label.choice input { width:auto; margin:4px 0 0; }
+    td small { display:block; color:var(--muted); font-size:12px; }
   </style>
 </head>
 <body>
@@ -47,9 +61,10 @@
     <nav>
       <a href="/">Apps</a>
       <a href="/clusters">Clusters</a>
-      <a href="/connect">Connect repo</a>
+      <a href="/connect">Add an app</a>
     </nav>
   </header>
   <main>{% block content %}{% endblock %}</main>
+  <footer class="muted" style="padding:24px 0 8px;font-size:12px;text-align:center">Gojira {{ gojira_version }}</footer>
 </body>
 </html>

@@ -21,6 +21,8 @@ from gojira.provisioner import (
     ProvisionEngine,
     provision_app,
 )
+from gojira.github import GitHubError, merge_refused
+from gojira import steps
 from gojira.steps import (
     DEPLOY_ROLES,
     MANAGED_LABEL,
@@ -314,6 +316,156 @@ def test_merge_setup_pr_merges_and_activates(single_env):
     assert "merged" in result
 
 
+def _merge_ctx(single_env, github, **app_fields):
+    app, cluster, env = single_env
+    app.auto_merge_setup_pr = True
+    app.setup_pr_url = "https://github.com/acme/agent-clio/pull/1"
+    for k, v in app_fields.items():
+        setattr(app, k, v)
+    return ProvisionContext(app=app, config=Config(), clients={"github": github}, environments=[env])
+
+
+def test_merge_setup_pr_refused_by_a_rule_leaves_the_pr_for_a_person(single_env):
+    """A branch ruleset that wants a review answers the merge with 405 (a deploy
+    repo in a public org did, 2026-11-27). Before this the step failed and the
+    app sat in FAILED with a green, mergeable PR nobody was told about. Now the
+    PR stays open, the app waits in awaiting_pr, and the ledger says why."""
+    github = FakeGitHubClient()
+    github.merge_error = GitHubError(
+        'merge PR … failed: 405 {"message":"Repository rule violations found\n\n'
+        'At least 1 approving review is required by reviewers with write access."}', status=405)
+    ctx = _merge_ctx(single_env, github)
+    result = MergeSetupPr().apply(ctx)
+    assert result.startswith("left open: GitHub refused the merge of https://github.com/acme/agent-clio/pull/1")
+    assert ctx.app.setup_pr_url == "https://github.com/acme/agent-clio/pull/1"   # kept: the sync finds it
+    assert ctx.app.status == AppStatus.AWAITING_PR
+    assert github.merged == []
+
+
+# ---- #164: the merge waits for GitHub's mergeability check and retries the two
+# answers that ask for a retry; a real refusal is still a person's merge.
+
+
+def _no_sleep(monkeypatch):
+    slept = []
+    monkeypatch.setattr(steps, "_sleep", lambda seconds: slept.append(seconds))
+    return slept
+
+
+def test_merge_setup_pr_waits_for_the_mergeability_check(single_env, monkeypatch):
+    """GitHub answers `mergeable: null` until its background check has run after
+    the push; merging before that gets a 405 for a clean PR. The step reads the
+    PR until the answer is known, then merges once."""
+    slept = _no_sleep(monkeypatch)
+    github = FakeGitHubClient()
+    github.mergeable_answers = [None, None, True]
+    ctx = _merge_ctx(single_env, github)
+    result = MergeSetupPr().apply(ctx)
+    assert github.merged == ["https://github.com/acme/agent-clio/pull/1"]
+    assert github.calls.count("pr_mergeable:https://github.com/acme/agent-clio/pull/1") == 3
+    assert slept == [steps._MERGEABLE_POLL_SECONDS] * 2
+    assert ctx.app.status == AppStatus.ACTIVE
+    assert "merged" in result
+
+
+def test_merge_setup_pr_gives_up_waiting_and_lets_github_answer(single_env, monkeypatch):
+    """A check that never comes does not hold the provision: after the bounded
+    wait the merge is tried anyway and GitHub's answer decides."""
+    _no_sleep(monkeypatch)
+    clock = iter([0.0, 0.0, 10.0, 20.0, 40.0, 40.0, 40.0, 40.0])
+    monkeypatch.setattr(steps.time, "monotonic", lambda: next(clock))
+    github = FakeGitHubClient()
+    github.mergeable_answers = [None] * 10
+    ctx = _merge_ctx(single_env, github)
+    MergeSetupPr().apply(ctx)
+    assert github.merged == ["https://github.com/acme/agent-clio/pull/1"]
+    assert ctx.app.status == AppStatus.ACTIVE
+
+
+def test_merge_setup_pr_tries_again_when_the_base_moved(single_env, monkeypatch):
+    """"Base branch was modified. Review and try the merge again." is a request,
+    not a refusal: a commit landed on main between the check and the merge."""
+    _no_sleep(monkeypatch)
+    github = FakeGitHubClient()
+    github.merge_errors = [GitHubError(
+        'merge PR … failed: 405 {"message":"Base branch was modified. Review and try the merge again."}',
+        status=405)]
+    ctx = _merge_ctx(single_env, github)
+    MergeSetupPr().apply(ctx)
+    assert github.merged == ["https://github.com/acme/agent-clio/pull/1"]
+    assert github.calls.count("merge_pr:https://github.com/acme/agent-clio/pull/1") == 2
+    assert ctx.app.status == AppStatus.ACTIVE
+    assert ctx.app.setup_pr_url is None
+
+
+def test_merge_setup_pr_tries_again_when_not_mergeable_is_the_unrun_check(single_env, monkeypatch):
+    """405 "not mergeable" while GitHub still says `mergeable: null` is the race,
+    not a conflict: the step tries again once the check has run."""
+    _no_sleep(monkeypatch)
+    github = FakeGitHubClient()
+    github.mergeable_answers = [True, None, True]   # before merge 1; the look after its 405; before merge 2
+    github.merge_errors = [GitHubError(
+        'merge PR … failed: 405 {"message":"Pull Request is not mergeable"}', status=405)]
+    ctx = _merge_ctx(single_env, github)
+    MergeSetupPr().apply(ctx)
+    assert github.merged == ["https://github.com/acme/agent-clio/pull/1"]
+    assert ctx.app.status == AppStatus.ACTIVE
+
+
+def test_merge_setup_pr_not_mergeable_with_a_known_state_is_a_persons_merge(single_env, monkeypatch):
+    """The same 405 while GitHub says `mergeable: false` is a real conflict or
+    rule: left open for a person, one merge asked for."""
+    _no_sleep(monkeypatch)
+    github = FakeGitHubClient()
+    github.mergeable_answers = [False, False]
+    github.merge_error = GitHubError(
+        'merge PR … failed: 405 {"message":"Pull Request is not mergeable"}', status=405)
+    ctx = _merge_ctx(single_env, github)
+    result = MergeSetupPr().apply(ctx)
+    assert result.startswith("left open: GitHub refused the merge")
+    assert github.merged == []
+    assert github.calls.count("merge_pr:https://github.com/acme/agent-clio/pull/1") == 1
+    assert ctx.app.status == AppStatus.AWAITING_PR
+    assert ctx.app.setup_pr_url == "https://github.com/acme/agent-clio/pull/1"
+
+
+def test_merge_setup_pr_a_base_that_keeps_moving_is_left_for_a_person(single_env, monkeypatch):
+    """The retries are bounded: a base that moves under every attempt ends as a
+    person's merge, not an endless loop."""
+    _no_sleep(monkeypatch)
+    github = FakeGitHubClient()
+    github.merge_error = GitHubError(
+        'merge PR … failed: 405 {"message":"Base branch was modified. Review and try the merge again."}',
+        status=405)
+    ctx = _merge_ctx(single_env, github)
+    result = MergeSetupPr().apply(ctx)
+    assert result.startswith("left open")
+    assert github.calls.count("merge_pr:https://github.com/acme/agent-clio/pull/1") == steps._MERGE_ATTEMPTS
+    assert ctx.app.status == AppStatus.AWAITING_PR
+
+
+def test_merge_setup_pr_failed_call_fails_the_step(single_env):
+    """A 502 is the call failing, not GitHub declining: the step fails and the
+    next provision retries (#144). With handed_over too — before this a handed-
+    over repo swallowed every GitHubError, a dead network included."""
+    for handed_over in (False, True):
+        github = FakeGitHubClient()
+        github.merge_error = GitHubError("merge PR … failed: 502 bad gateway", status=502)
+        ctx = _merge_ctx(single_env, github, handed_over=handed_over)
+        with pytest.raises(GitHubError, match="502"):
+            MergeSetupPr().apply(ctx)
+        assert ctx.app.setup_pr_url is not None
+
+
+def test_merge_refused_reads_gh_stderr_when_there_is_no_status():
+    """The gh backend has no status code, only GitHub's sentence on stderr."""
+    assert merge_refused(GitHubError("gh: X Pull request #13 is not mergeable: the base branch policy "
+                                     "prohibits the merge (mergePullRequest)"))
+    assert merge_refused(GitHubError("GraphQL: Repository rule violations found (mergePullRequest)"))
+    assert not merge_refused(GitHubError("gh: error connecting to api.github.com: connection reset"))
+    assert merge_refused(GitHubError("x", status=422)) and not merge_refused(GitHubError("x", status=500))
+
+
 def test_merge_setup_pr_retry_skips_already_merged_pr(single_env):
     """A retry after a partial failure (merge landed server-side, client raised
     before setup_pr_url cleared) must not re-merge — that would error on an
@@ -551,6 +703,27 @@ def test_dns_access_enabled_once_then_skipped(session_and_app=None):
     assert step.check(ctx) is not None                   # now skips
 
 
+def test_internal_access_leaves_the_dns_endpoint_alone():
+    """A cluster registered with access internal is reached by its private
+    endpoint from runners inside its network; the step must not open the DNS
+    endpoint behind the operator's back."""
+    from gojira.steps import EnsureClusterDnsAccess
+    from tests.fakes import FakeGCPClient
+
+    class Env:
+        class cluster:
+            gcp_project, location, gke_cluster, access = "p", "us-east4", "g", "internal"
+
+    class Ctx:
+        environment = Env()
+        clients = {"gcp": FakeGCPClient()}
+
+    ctx = Ctx()
+    assert "internal access" in EnsureClusterDnsAccess().check(ctx)
+    assert ctx.clients["gcp"].dns_access == set()
+    assert not any(c.startswith("enable_dns") for c in ctx.clients["gcp"].calls)
+
+
 def test_namespace_labels_stamped_and_converged():
     """A tenant's finding: secrets infra gates on namespace labels; the provisioner
     stamps defaults.namespace_labels and re-asserts them on existing
@@ -677,7 +850,7 @@ def test_platform_facts_are_set_on_the_repo_as_variables(single_env):
     for name, value in EXPECTED_DEV_VARS.items():
         assert got[name] == value
     assert {"GOJIRA_DEV_LOCATION", "GOJIRA_DEV_GKE_CLUSTER"} <= set(got)
-    assert "CI_RUNNER" not in got  # hosted runners: nothing to say
+    assert "GOJIRA_CI_RUNNER" not in got  # hosted runners: nothing to say
     assert SetRepoVariables().check(ctx) == "6 variables current"  # idempotent
 
 
@@ -687,8 +860,63 @@ def test_ci_runner_rides_along_when_the_install_names_one(single_env):
     gh = FakeGitHubClient()
     ctx = _app_ctx(single_env, gh, runner="self-hosted-0")
     SetRepoVariables().apply(ctx)
-    assert gh.variables[("acme/clips-api", "CI_RUNNER")] == "self-hosted-0"
+    assert gh.variables[("acme/clips-api", "GOJIRA_CI_RUNNER")] == "self-hosted-0"
+    assert ("acme/clips-api", "CI_RUNNER") not in gh.variables  # the old name is not written
     assert SetRepoVariables().check(ctx) == "7 variables current"
+
+
+# --- issue #155: the runner variable is Gojira's, and it leaves when unwanted ---
+
+
+def test_the_runner_variable_goes_when_the_install_stops_naming_one(single_env):
+    from gojira.steps import SetRepoVariables
+
+    gh = FakeGitHubClient()
+    SetRepoVariables().apply(_app_ctx(single_env, gh, runner="self-hosted-0"))
+    hosted = _app_ctx(single_env, gh, runner="")
+    assert SetRepoVariables().check(hosted) is None
+    assert SetRepoVariables().apply(hosted) == "removed GOJIRA_CI_RUNNER"
+    assert ("acme/clips-api", "GOJIRA_CI_RUNNER") not in gh.variables
+    assert SetRepoVariables().check(hosted) == "6 variables current"
+
+
+def test_a_public_repo_never_gets_a_runner_variable(single_env):
+    from gojira.steps import SetRepoVariables
+
+    gh = FakeGitHubClient()
+    gh.public_repos.add("acme/clips-api")
+    gh.variables[("acme/clips-api", "GOJIRA_CI_RUNNER")] = "self-hosted-0"  # from before the flip
+    ctx = _app_ctx(single_env, gh, runner="self-hosted-0")  # the install still names one
+    assert SetRepoVariables().check(ctx) is None
+    out = SetRepoVariables().apply(ctx)
+    assert out.endswith("removed GOJIRA_CI_RUNNER")
+    assert ("acme/clips-api", "GOJIRA_CI_RUNNER") not in gh.variables
+    assert SetRepoVariables().check(ctx) == "6 variables current"
+
+
+def test_a_public_repo_renders_hosted_runners_outright(single_env):
+    from gojira.steps import build_spec
+    from gojira.generator import render
+
+    gh = FakeGitHubClient()
+    gh.public_repos.add("acme/clips-api")
+    files = render(build_spec(_app_ctx(single_env, gh, runner="self-hosted-0"), FakeGCPClient()))
+    text = files[".github/workflows/gojira-ci.yaml"]
+    assert "runs-on: ubuntu-latest" in text and "vars.GOJIRA_CI_RUNNER" not in text
+
+
+@pytest.mark.parametrize("legacy,runner,removed", [
+    ("self-hosted-0", "self-hosted-0", True),   # our own leftover: goes
+    ("theirs", "self-hosted-0", False),         # somebody else's value: stays
+    ("self-hosted-0", "", False),               # install names nothing: we can't tell, stays
+])
+def test_the_legacy_ci_runner_goes_only_when_it_is_this_installs(single_env, legacy, runner, removed):
+    from gojira.steps import SetRepoVariables
+
+    gh = FakeGitHubClient()
+    gh.variables[("acme/clips-api", "CI_RUNNER")] = legacy
+    SetRepoVariables().apply(_app_ctx(single_env, gh, runner=runner))
+    assert (("acme/clips-api", "CI_RUNNER") not in gh.variables) is removed
 
 
 def test_only_drifted_variables_are_rewritten(single_env):
@@ -697,11 +925,11 @@ def test_only_drifted_variables_are_rewritten(single_env):
     gh = FakeGitHubClient()
     ctx = _app_ctx(single_env, gh, runner="self-hosted-0")
     SetRepoVariables().apply(ctx)
-    gh.variables[("acme/clips-api", "CI_RUNNER")] = "old"          # someone changed it
+    gh.variables[("acme/clips-api", "GOJIRA_CI_RUNNER")] = "old"   # someone changed it
     gh.variables[("acme/clips-api", "GOJIRA_DEV_PROJECT")] = "x"    # or that
     assert SetRepoVariables().check(ctx) is None
-    assert SetRepoVariables().apply(ctx) == "set GOJIRA_DEV_PROJECT, CI_RUNNER"
-    assert gh.variables[("acme/clips-api", "CI_RUNNER")] == "self-hosted-0"
+    assert SetRepoVariables().apply(ctx) == "set GOJIRA_DEV_PROJECT, GOJIRA_CI_RUNNER"
+    assert gh.variables[("acme/clips-api", "GOJIRA_CI_RUNNER")] == "self-hosted-0"
     assert gh.variables[("acme/clips-api", "GOJIRA_DEV_PROJECT")] == "acme-499303"
 
 
@@ -902,6 +1130,59 @@ def test_cluster_roles_step_is_quiet_without_any(session):
     assert ctx.app.run_identity_json is None
 
 
+def _label_ctx(session, labels, install_labels=None, multiproject=True):
+    ctx, _ = _identity_ctx(session, multiproject=multiproject)
+    ctx.spec = ctx.spec.model_copy(update={"identity": None, "namespace_labels": dict(labels)})
+    ctx.config = Config.model_validate({"defaults": {"namespace_labels": dict(install_labels or {})}})
+    kube = KubectlFactory()
+    for env in ctx.environments:  # ensure_namespace made these earlier, with the install's labels
+        kube(env.cluster).namespaces[env.namespace] = {**MANAGED_LABEL, **(install_labels or {})}
+    ctx.clients["kubectl_for"] = kube
+    return ctx, kube
+
+
+def test_namespace_labels_are_added_on_every_environments_namespace(session):
+    from gojira.steps import LabelNamespaces
+
+    ctx, kube = _label_ctx(session, {"sero.dev/caller": "true"}, install_labels={"example.com/team": "sre"})
+    assert LabelNamespaces().check(ctx) is None
+    assert LabelNamespaces().apply(ctx) == "dev:clips, prod:clips"
+    for env in ctx.environments:
+        ns = kube(env.cluster).namespaces["clips"]
+        assert ns["sero.dev/caller"] == "true"
+        assert ns["example.com/team"] == "sre" and ns["gojira.dev/managed"] == "true"  # kept
+    assert LabelNamespaces().check(ctx) == "sero.dev/caller=true"  # idempotent
+    assert not any(c.startswith("ensure_ns") for k in kube.by_cluster.values() for c in k.calls)
+
+
+def test_namespace_labels_missing_on_one_cluster_are_re_applied(session):
+    from gojira.steps import LabelNamespaces
+
+    ctx, kube = _label_ctx(session, {"sero.dev/caller": "true"})
+    LabelNamespaces().apply(ctx)
+    del kube(ctx.environments[1].cluster).namespaces["clips"]["sero.dev/caller"]
+    assert LabelNamespaces().check(ctx) is None
+
+
+def test_namespace_labels_step_is_quiet_without_any(session):
+    from gojira.steps import LabelNamespaces
+
+    ctx, kube = _label_ctx(session, {})
+    assert LabelNamespaces().check(ctx) == "no namespace labels asked for"
+    assert all(not k.calls for k in kube.by_cluster.values())
+
+
+def test_a_label_the_install_sets_is_not_the_contracts_to_set(session):
+    from gojira.steps import LabelNamespaces
+
+    ctx, _ = _label_ctx(session, {"example.com/team": "data"}, install_labels={"example.com/team": "sre"})
+    with pytest.raises(ValueError, match="example.com/team is set by this install"):
+        LabelNamespaces().check(ctx)
+    ctx, _ = _label_ctx(session, {"gojira.dev/managed": "false"})
+    with pytest.raises(ValueError, match="gojira.dev/managed"):
+        LabelNamespaces().apply(ctx)
+
+
 def test_a_base_with_a_cluster_scoped_object_is_refused_before_the_setup_pr(tmp_path, session):
     from gojira.steps import IdentityRefused, _refuse_cluster_scoped_base
 
@@ -993,3 +1274,36 @@ def test_generate_refuses_a_reference_this_install_does_not_set(session, single_
     assert not result.completed
     assert result.failed_step == "generate_artifacts"
     assert "GOJIRA_PYTHON_INDEX" in result.error and "GOJIRA_REPO_VARIABLES" in result.error
+
+
+def test_generate_refuses_an_image_with_build_args(session, single_env, tmp_path):
+    """image: is copied, not built (issue #108); build_args next to it would be
+    silently ignored, so the provision says so instead."""
+    from gojira.provisioner import provision_app
+
+    app = single_env[0]
+    (tmp_path / "gojira.yaml").write_text(
+        "app: clips-api\nclass: web\nimage: ghcr.io/acme/clips:1\nbuild_args:\n  X: y\n"
+    )
+    result = provision_app(
+        session, app, gcp=FakeGCPClient(), github=FakeGitHubClient(),
+        kubectl_for=KubectlFactory(), config=Config(), workdir=tmp_path,
+    )
+    assert not result.completed
+    assert result.failed_step == "generate_artifacts"
+    assert "image:" in result.error and "build_args" in result.error
+
+
+def test_generate_renders_an_image_contract_without_a_dockerfile(session, single_env, tmp_path):
+    from gojira.provisioner import provision_app
+
+    app = single_env[0]
+    (tmp_path / "gojira.yaml").write_text("app: clips-api\nclass: web\nimage: ghcr.io/acme/clips:1\n")
+    result = provision_app(
+        session, app, gcp=FakeGCPClient(), github=FakeGitHubClient(dockerfile=False),
+        kubectl_for=KubectlFactory(), config=Config(), workdir=tmp_path,
+    )
+    assert result.completed, result.error
+    ci = (tmp_path / ".github" / "workflows" / "gojira-ci.yaml").read_text()
+    assert "crane copy" in ci and "docker build" not in ci
+    assert "image: ghcr.io/acme/clips:1" in (tmp_path / "gojira.yaml").read_text()
